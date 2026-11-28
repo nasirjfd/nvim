@@ -50,6 +50,8 @@ typeset -A pkg=(rg ripgrep magick imagemagick gs ghostscript)
 for cmd in nvim git jq fd rg tree-sitter fribidi herdr stylua luacheck magick gs; do
   command -v $cmd >/dev/null && ok "$cmd" || fix "$cmd missing: brew install ${pkg[$cmd]:-$cmd}"
 done
+node=$(command -v node 2>/dev/null || find "$HOME/.nvm/versions/node" -path '*/bin/node' -type f -perm -111 -print -quit 2>/dev/null)
+[[ -n $node ]] && ok "node" || fix "node missing: install an LTS release with nvm (nvm install --lts)"
 
 print "== plugins (installed = lazy-lock.json)"
 plugin_fails=0

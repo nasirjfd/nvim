@@ -14,8 +14,7 @@ brew install neovim    # v0.11+ required
 brew install git
 brew install ripgrep   # Fast grep (used by picker)
 brew install fd        # Fast find (used by picker)
-brew install node      # Required for some LSPs and tools
-brew install npm       # Required for markdown-preview
+nvm install --lts      # Required for Node-based LSPs and tools
 brew install fribidi   # Right-to-left text (Persian, Arabic, Hebrew) drawn in visual order
 ```
 

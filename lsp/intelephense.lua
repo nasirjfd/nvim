@@ -19,6 +19,8 @@ end
 
 local license = get_license()
 local intelephense = vim.fn.exepath("intelephense")
+local node = vim.fn.exepath("node")
+local nvm_node = node == "" and require("core.nvm").node_bin() or nil
 
 return {
   -- Keep the language-server index between Neovim sessions instead of
@@ -28,6 +30,10 @@ return {
     "--stdio",
     "--storage-path=" .. vim.fn.stdpath("cache") .. "/intelephense",
   },
+  -- Mason's executable uses `#!/usr/bin/env node`. GUI-launched Neovim does
+  -- not source the shell profile that loads nvm, so give this server nvm's
+  -- Node directory explicitly.
+  cmd_env = nvm_node and { PATH = vim.fs.dirname(nvm_node) .. ":" .. (vim.env.PATH or "") } or nil,
   filetypes = { "php", "blade" },
   -- Composer "path repository" monorepos (e.g. supernova-env-dev) nest
   -- independent git repos under vendor/<pkg>, each with its own
