@@ -58,7 +58,7 @@ lib.test("HTTP filtered pin honors the navigated request instead of the first ma
   screen:close()
 end)
 
-lib.test("HTTP filtered pin on the last file only pins a request from that file", function()
+lib.test("HTTP filtered request pin on the last file only pins a request from that file", function()
   local dir = h.tmpdir()
   h.write(dir .. "/a-login.http", { "### Login first", "POST https://example.test/login" })
   h.write(dir .. "/z-login.http", { "### Login last", "POST https://example.test/last-login" })
@@ -90,11 +90,11 @@ lib.test("HTTP filtered pin on the last file only pins a request from that file"
       return vim.api.nvim_get_current_win()==p.list.win.win
     ]])
   end, "search did not focus list")
-  screen:input("Gk") -- last request's parent is the last .http file row
+  screen:input("G") -- the last matching request belongs to the last .http file
   h.wait(screen, function()
     return screen:exec([[
       local item=require('modules.http_requests').panes()[1]:current()
-      return item and item.kind=='file' and item.rel=='z-login.http'
+      return item and item.kind=='request' and item.rel=='z-login.http'
     ]])
   end, "last HTTP file was not selected")
   screen:input("p")

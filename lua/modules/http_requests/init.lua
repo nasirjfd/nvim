@@ -291,7 +291,7 @@ local function rows(opts)
         local item = {
           text = entry.file.name, kind = "file", key = key, parent = parent, last = last, file = abs,
           open = searching or not collapsed[key], count = #visible, dim = dim or entry.hidden,
-          rel = entry.file.rel, hidden = entry.hidden,
+          rel = entry.file.rel, hidden = entry.hidden, pinned_file = pinned.is_file_pinned(dir, entry.file.rel),
         }
         items[#items + 1] = item
         if item.open then
@@ -308,36 +308,105 @@ local function rows(opts)
       end
     end
   end
-  -- the pinned requests (looked up in their files; one that is gone is left out)
+  -- Pinned files and requests, resolved against the current contents of each file.
   if pin_header then
-    local pin_rows = {}
+    local pin_groups, file_pins = {}, {}
+    for _, pin in ipairs(pins) do
+      if pin.kind == "file" then
+        file_pins[pin.file] = true
+      end
+    end
+    local request_count = 0
     for _, pin in ipairs(pins) do
       local abs = dir .. "/" .. pin.file
-      for _, req in ipairs(requests_of(abs, loaded)) do
-        if req.method == pin.method and req.url == pin.url and req.name == pin.name then
-          local is_hidden = file_hidden(pin.file) or request_hidden(pin.file, req)
-          if not is_hidden or toolbar.showing then
-            pin_rows[#pin_rows + 1] = {
-              text = req.name .. " " .. req.method .. " " .. req.url, kind = "request", file = abs, req = req,
-              parent = pin_header, last = false, key = "p:" .. pin.file .. ":" .. req.line, rel = pin.file,
-              in_pins = true, dim = is_hidden, hidden = request_hidden(pin.file, req), order = #pin_rows + 1,
-            }
+      if pin.kind == "file" then
+        local is_hidden = file_hidden(pin.file)
+        if (not is_hidden or toolbar.showing) and (loaded[abs] or uv.fs_stat(abs)) then
+          local visible = {}
+          for _, req in ipairs(requests_of(abs, loaded)) do
+            if not request_hidden(pin.file, req) then
+              visible[#visible + 1] = req
+            end
           end
-          break
+          local item = {
+            text = vim.fs.basename(pin.file),
+            kind = "file",
+            file = abs,
+            rel = pin.file,
+            parent = pin_header,
+            key = "pf:" .. pin.file,
+            open = searching or not collapsed["pf:" .. pin.file],
+            count = #visible,
+            in_pins = true,
+            pinned_file = true,
+            dim = is_hidden,
+            hidden = is_hidden,
+          }
+          local group = { item = item, children = {}, dim = is_hidden, order = #pin_groups + 1 }
+          for _, req in ipairs(visible) do
+            group.children[#group.children + 1] = {
+              text = req.name .. " " .. req.method .. " " .. req.url,
+              kind = "request",
+              file = abs,
+              req = req,
+              parent = item,
+              key = "pf:" .. pin.file .. ":" .. req.line,
+              rel = pin.file,
+              in_pins = true,
+              pin_file_child = true,
+              dim = is_hidden,
+              pinned = pinned.is_pinned(dir, pin.file, req),
+            }
+            request_count = request_count + 1
+          end
+          pin_groups[#pin_groups + 1] = group
+        end
+      elseif not file_pins[pin.file] then
+        for _, req in ipairs(requests_of(abs, loaded)) do
+          if req.method == pin.method and req.url == pin.url and req.name == pin.name then
+            local is_hidden = file_hidden(pin.file) or request_hidden(pin.file, req)
+            if not is_hidden or toolbar.showing then
+              pin_groups[#pin_groups + 1] = {
+                item = {
+                  text = req.name .. " " .. req.method .. " " .. req.url,
+                  kind = "request",
+                  file = abs,
+                  req = req,
+                  parent = pin_header,
+                  key = "p:" .. pin.file .. ":" .. req.line,
+                  rel = pin.file,
+                  in_pins = true,
+                  dim = is_hidden,
+                  hidden = request_hidden(pin.file, req),
+                },
+                children = {},
+                dim = is_hidden,
+                order = #pin_groups + 1,
+              }
+              request_count = request_count + 1
+            end
+            break
+          end
         end
       end
     end
-    table.sort(pin_rows, function(a, b)
+    table.sort(pin_groups, function(a, b)
       if a.dim ~= b.dim then
         return not a.dim
       end
       return a.order < b.order
     end)
-    pin_header.count = #pin_rows
+    pin_header.count = request_count
     if pin_header.open then
-      for index, item in ipairs(pin_rows) do
-        item.last = index == #pin_rows
-        items[#items + 1] = item
+      for index, group in ipairs(pin_groups) do
+        group.item.last = index == #pin_groups
+        items[#items + 1] = group.item
+        if group.item.open then
+          for child_index, child in ipairs(group.children) do
+            child.last = child_index == #group.children
+            items[#items + 1] = child
+          end
+        end
       end
     end
   end
@@ -423,6 +492,9 @@ local function format(item, picker)
     ret[#ret + 1] = { (icon or "") .. " ", item.dim and hidden_highlight(hl) or hl }
     ret[#ret + 1] = { item.text, item.dim and hidden_highlight("SnacksPickerFile") or "SnacksPickerFile" }
     ret[#ret + 1] = { "  " .. item.count, "HttpPaneCount" }
+    if item.pinned_file then
+      ret[#ret + 1] = { " 󰐃", "HttpPanePin" }
+    end
   elseif item.kind == "env" then
     local icon, hl = Snacks.util.icon(item.text, "file")
     ret[#ret + 1] = { (icon or "") .. " ", item.dim and hidden_highlight(hl) or hl }
@@ -437,7 +509,7 @@ local function format(item, picker)
     ret[#ret + 1] = { " " .. method .. " ", group }
     -- only the name; a request without one is known by its URL
     ret[#ret + 1] = { item.req.name == method .. " " .. item.req.url and item.req.url or item.req.name, item.dim and hidden_highlight("Normal") or nil }
-    if item.in_pins then
+    if item.in_pins and not item.pin_file_child then
       ret[#ret + 1] = { "  " .. vim.fn.fnamemodify(item.rel, ":t"), "HttpPaneCount" }
     elseif item.pinned then
       ret[#ret + 1] = { " 󰐃", "HttpPanePin" }
@@ -740,10 +812,15 @@ local actions = {
     end
     refresh_all(false)
   end,
-  -- pin the request under the cursor to the top of the pane (or unpin it)
+  -- Pin or unpin the file or request under the cursor.
   http_pin = function(picker, item)
     item = item or picker:current()
-    -- A filtered file/folder row activates its own first matching request,
+    if item and item.kind == "file" and item.rel then
+      pinned.toggle_file(cwd(), item.rel)
+      refresh(picker)
+      return
+    end
+    -- A filtered folder row activates its own first matching request,
     -- never the first request in a different file at the top of the results.
     if
       picker.input
@@ -778,7 +855,7 @@ local actions = {
       " r  Ctrl+Enter   run request",
       " a               new request",
       " P               request from clipboard curl",
-      " p               pin / unpin request",
+      " p               pin / unpin file or request",
       " x               hide / unhide item",
       " H               show hidden folders",
       " l / h           open / close",
@@ -840,7 +917,7 @@ local actions = {
       if not picker.closed then
         vim.keymap.set("n", "p", function()
           picker:action("http_pin")
-        end, { buffer = picker.input.win.buf, silent = true, desc = "Pin filtered HTTP request" })
+        end, { buffer = picker.input.win.buf, silent = true, desc = "Pin filtered HTTP file or request" })
       end
     end)
   end,
