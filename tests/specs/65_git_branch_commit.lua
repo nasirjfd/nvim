@@ -11,13 +11,23 @@ lib.test("git branch commit: the message is written from the branch name, for ev
   lib.eq("feat(core-334): some text", bc.message_for("feat/core-334-some-text"))
   lib.eq("fix(PAY-12): retry on timeout", bc.message_for("fix/PAY-12-retry_on_timeout"))
   lib.eq("feat(core-334): v2 fix", bc.message_for("feat/core-334-v2-fix"), "a number in the text stays text")
+  lib.eq(
+    "fix/release  update",
+    bc.message_for("fix/release--update"),
+    "replace every non-ticket hyphen"
+  )
+  lib.eq(
+    "fix/try2 again",
+    bc.message_for("fix/try2-again"),
+    "a number alone does not make a ticket"
+  )
   -- while typing: the format at every step
   local steps = {
     { "f", "f" },
     { "feat", "feat" },
     { "feat/", "feat()" },
     { "feat/co", "feat(co)" },
-    { "feat/core-", "feat(core-)" },
+    { "feat/core-", "feat/core " },
     { "feat/core-33", "feat(core-33)" },
     { "feat/core-334", "feat(core-334)" },
     { "feat/core-334-", "feat(core-334): " },
@@ -145,6 +155,32 @@ lib.test("git branch commit: ggc shows both boxes with placeholders, the message
       return true
     ]])
   end, "the backdrop must go with the boxes")
+  screen:close()
+end)
+
+lib.test("git branch commit: ggc commits a non-ticket branch with spaces in the subject", function()
+  local dir = h.repo({ ["a.txt"] = { "before" } })
+  h.write(dir .. "/a.txt", { "after" })
+  local screen = git_pane(dir)
+  screen:input("ggc")
+  h.wait(screen, function()
+    return screen:exec([[
+      local s = require("core.git-branch-commit").state()
+      return s ~= nil and vim.api.nvim_get_current_win() == s.branch_win and vim.fn.mode() == "i"
+    ]])
+  end, "ggc did not open the branch box in insert mode")
+
+  local branch = "add-pod-to-the-post-paid-sms"
+  local subject = "add pod to the post paid sms"
+  screen:input(branch)
+  h.wait(screen, function()
+    return h.find_on_screen(screen, subject) ~= nil
+  end, "the preview did not replace every hyphen")
+  screen:input("<CR>")
+  h.wait(screen, function()
+    return vim.trim(h.git(dir, "log", "-1", "--format=%s")) == subject
+  end, "the commit was not made with the spaced subject")
+  lib.eq(branch, vim.trim(h.git(dir, "branch", "--show-current")))
   screen:close()
 end)
 

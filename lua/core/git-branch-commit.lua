@@ -9,21 +9,33 @@ local M = {}
 local api = vim.api
 local ns = api.nvim_create_namespace("git_branch_commit")
 
---- The commit message for a branch name (pure), for every character typed so far:
----   feat -> feat, feat/ -> feat(), feat/core-33 -> feat(core-33), feat/core-334- -> feat(core-334): ,
----   feat/core-334-some-text -> feat(core-334): some text
+local function ticket_parts(branch)
+  local kind, rest = branch:match("^([%w]+)/(.*)$")
+  if not kind then
+    return
+  end
+  local scope, text = rest:match("^(%a[%w]*[-_]%d+)[-_ ](.*)$")
+  scope = scope or rest:match("^%a[%w]*[-_]%d+$")
+  if scope then
+    return kind, scope, text
+  end
+end
+
+--- Preview the subject as the branch is typed: `feat/core-334-some-text` becomes
+--- `feat(core-334): some text`; `some-other-branch` becomes `some other branch`.
 function M.message_for(branch)
   branch = (branch or ""):gsub("^%s+", "")
-  local kind, rest = branch:match("^([^/]*)/(.*)$")
-  if not kind then
-    return branch -- the type, being typed
+  local kind, scope, text = ticket_parts(branch)
+  if kind then
+    local subject = kind .. "(" .. scope .. ")"
+    return text and (subject .. ": " .. text:gsub("[-_]", " "):gsub("  +", " ")) or subject
   end
-  -- the ticket ends at the separator after its number; what follows is the text
-  local scope, text = rest:match("^(.-%d+)[-_ ](.*)$")
-  if not scope then
-    return kind .. "(" .. rest .. ")"
+  -- Keep the live preview before a ticket's hyphen has been typed.
+  local partial_kind, partial_scope = branch:match("^([%w]+)/([%w]*)$")
+  if partial_kind then
+    return partial_kind .. "(" .. partial_scope .. ")"
   end
-  return kind .. "(" .. scope .. "): " .. text:gsub("[-_]", " "):gsub("  +", " ")
+  return (branch:gsub("-", " "))
 end
 
 -- the branch-name rules of the Git pane's new branch (C): the same cleaning while typing
@@ -139,13 +151,17 @@ local function confirm()
     return
   end
   local branch = M.branch_name(line(state.branch_buf))
-  local message = vim.trim(line(state.message_buf))
   if branch == "" then
     notify("Write the branch name first", vim.log.levels.WARN)
     return
   end
-  if message == "" or (not state.edited and not message:match("%): %S")) then
+  local message = vim.trim(state.edited and line(state.message_buf) or M.message_for(branch))
+  if not state.edited and ticket_parts(branch) and not message:match("%): %S") then
     notify("Write the text after the ticket: feat/core-334-some text", vim.log.levels.WARN)
+    return
+  end
+  if message == "" then
+    notify("Write a commit message first", vim.log.levels.WARN)
     return
   end
   local root = state.root
