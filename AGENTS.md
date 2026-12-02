@@ -26,6 +26,12 @@ The user works on this config from more than one machine; every machine must end
 - **Plugins**: `lazy-lock.json` is the truth. Restore with `NVIM_CONFIG_TESTS=1 nvim --headless '+Lazy! restore' +qa`; without `NVIM_CONFIG_TESTS=1` the daily auto-sync starts in the same process, races the restore and can leave clones half checked out (it happened with kulala.nvim). The plugin source repo (`multi-repo-code-diff`) is pulled like this repo.
 - When the two machines disagree (the check reports a local file newer than the repo's copy), the newer side wins only after you have looked at the diff; if it is not clear which is newer, ask the user.
 
+## OpenCode agents
+
+In `~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/opencode.json`), set `default_agent` to `build`. Rename the `agents` key `sol-orchestrator` to `sol-deepseek` and keep the primary agent's existing definition and the `deepseek-worker` subagent unchanged. If both keys already exist, compare their definitions before removing the old key.
+
+Add `sol-luna` as an optional primary agent by copying `sol-deepseek` and replacing its DeepSeek references in the description, system prompt, and subagent permission with Luna / `luna-worker`. Keep the same Sol model and leave `default_agent` unchanged. Copy `deepseek-worker` to `luna-worker`, set `model` to `openai/gpt-6-luna#high`, and update its description to say it uses GPT-6 Luna at high reasoning effort. Keep the worker's read-only instructions and permissions.
+
 ## gtab is retired (removed 2026-11-23): clean it up on every machine
 
 herdr (`herdr/`) replaces gtab. The include `config-file = ".../.config/gtab/ghostty-shortcut.conf"` (with its `# gtab managed include` comment) was removed from `ghostty/config`; never add it back. On a machine where gtab is still around, when you start working there, tell the user and remove it:
