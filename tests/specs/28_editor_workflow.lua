@@ -36,10 +36,12 @@ lib.test("rename shortcuts invoke LSP rename in the original editor", function()
     require('core.gui-keymaps')
   ]])
   h.wait(screen, function()
-    return screen:exec("return #vim.lsp.get_clients({ bufnr = 0, method = 'textDocument/rename' }) == 1")
+    return screen:exec(
+      "return #vim.lsp.get_clients({ bufnr = 0, method = 'textDocument/rename' }) == 1"
+    )
   end, "the language server did not attach")
   local calls = 0
-  for _, key in ipairs({ "<F2>", "<S-F6>", "<F18>", "<D-h>h", "<D-h><D-h>", "<D-r>r", "<D-r><D-r>", "slow" }) do
+  for _, key in ipairs({ "<F2>", "<S-F6>", "<F18>", "<D-r>r", "<D-r><D-r>", "slow" }) do
     if key == "slow" then
       -- r pressed well after timeoutlen still renames, and does not replace a character
       screen:input("<D-r>")

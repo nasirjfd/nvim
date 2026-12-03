@@ -260,21 +260,29 @@ lib.test(
   end
 )
 
-lib.test("find bar: Cmd+H opens find and replace, Cmd+R is rename only", function()
+lib.test("find bar: repeated Cmd+H stays in Replace and h types normally", function()
   local dir = h.tmpdir()
   h.write(dir .. "/a.txt", { "alpha beta" })
   local screen = h.nvim(dir)
-  screen:exec("vim.cmd('edit a.txt')")
-  screen:input("<D-h>")
+  screen:exec([[
+    vim.cmd('edit a.txt')
+    _G.rename_calls = 0
+    vim.lsp.buf.rename = function()
+      _G.rename_calls = _G.rename_calls + 1
+    end
+  ]])
+  screen:input("<D-h><D-h>h")
   h.wait(screen, function()
     return screen:exec([[
-      for _, win in ipairs(vim.api.nvim_list_wins()) do
-        local buf = vim.api.nvim_win_get_buf(win)
-        if vim.bo[buf].filetype == "findbar" then return vim.api.nvim_buf_line_count(buf) == 2 end
-      end
-      return false
+      return vim.bo.filetype == "findbar"
+        and vim.api.nvim_buf_get_lines(0, 1, 2, false)[1] == "h"
     ]])
-  end, "Cmd+H did not open the bar with its replace field")
-  lib.eq("Rename Symbol (Cmd+R R)", screen:exec("return vim.fn.maparg('<D-r>', 'n', false, true).desc"), "Cmd+R is not rename")
+  end, "repeated Cmd+H did not keep the replacement field open for typing")
+  lib.eq(0, screen:exec("return _G.rename_calls"), "Replace invoked LSP rename")
+  lib.eq(
+    "Rename Symbol (Cmd+R R)",
+    screen:exec("return vim.fn.maparg('<D-r>', 'n', false, true).desc"),
+    "Cmd+R is not rename"
+  )
   screen:close()
 end)

@@ -1,6 +1,6 @@
 -- JetBrains-style find / replace bar at the top right of the window, instead of Vim's search line.
 --
---   /  or Cmd+F   find                 Cmd+H   find and replace (Cmd+H twice: LSP rename)
+--   /  or Cmd+F   find                 Cmd+H   find and replace
 --
 -- Opening it on the previous search only highlights it where you are (the text may be about to be
 -- replaced); the jump comes with Enter or a change of the text.
@@ -25,7 +25,7 @@ local ui_ns = api.nvim_create_namespace("find_bar_ui")
 local opts = { case = false, word = false, regex = false }
 local last = { find = "", replace = "" }
 
-local state -- the open bar: { win, buf, target, tbuf, origin, replace, buttons, opened_at, by_h }
+local state -- the open bar: { win, buf, target, tbuf, origin, replace, buttons }
 
 local function set_highlights()
   local function link(name, to)
@@ -587,22 +587,8 @@ local function keymaps(buf)
     show_replace(false)
   end)
   map("<D-h>", function()
-    -- Cmd+H pressed twice: LSP rename
-    if state.by_h and (vim.uv.now() - state.opened_at) < 800 then
-      M.close()
-      vim.lsp.buf.rename()
-      return
-    end
     show_replace(true)
   end)
-  map("h", function()
-    if state.by_h and (vim.uv.now() - state.opened_at) < 800 then
-      M.close()
-      vim.lsp.buf.rename()
-    else
-      api.nvim_feedkeys("h", "in", false)
-    end
-  end, { "i", "s" })
   -- one line per field: Backspace at the start and Delete at the end don't join them
   vim.keymap.set("i", "<BS>", function()
     return api.nvim_win_get_cursor(0)[2] == 0 and "" or "<BS>"
@@ -703,8 +689,6 @@ function M.open(o)
     origin = api.nvim_win_get_cursor(target),
     replace = false,
     buttons = {},
-    opened_at = vim.uv.now(),
-    by_h = o.replace or false,
   }
   keymaps(buf)
   local group = api.nvim_create_augroup("FindBar", { clear = true })
@@ -835,7 +819,7 @@ function M.setup()
   end
   vim.keymap.set("n", "/", find, { desc = "Find" })
   vim.keymap.set("n", "<D-f>", find, { desc = "Find" })
-  vim.keymap.set("n", "<D-h>", replace, { desc = "Replace (twice: rename symbol)" })
+  vim.keymap.set("n", "<D-h>", replace, { desc = "Replace" })
   vim.keymap.set("x", "/", function()
     M.open({ text = selection() })
   end, { desc = "Find selection" })
