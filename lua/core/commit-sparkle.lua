@@ -2,6 +2,33 @@
 local M = { label = " ✨ Draft (Ctrl+G) " }
 local api = vim.api
 local modes = { "n", "i", "s" }
+local auth_notice = "copilot-commit-draft-auth"
+local auth_started, auth_finished
+
+-- CopilotChat renders device instructions only in a visible chat window.
+-- Drafts run headless, so relay those instructions to the editor.
+function M.listen_for_auth()
+  local events = require("CopilotChat.utils.notify")
+  events.listen(
+    events.MESSAGE,
+    vim.schedule_wrap(function(message)
+      if message and message ~= "" then
+        auth_started = vim.uv.now()
+        vim.notify(message, vim.log.levels.INFO, {
+          id = auth_notice,
+          title = "Sign in to Copilot Chat for commit drafts",
+          timeout = 0,
+        })
+      elseif auth_started then
+        auth_started = nil
+        auth_finished = vim.uv.now()
+        if _G.Snacks then
+          _G.Snacks.notifier.hide(auth_notice)
+        end
+      end
+    end)
+  )
+end
 
 function M.available()
   local plugins = require("lazy.core.config").plugins
@@ -45,9 +72,25 @@ function M.generate(root, all, done)
           done(text, err)
         end
       end
-      vim.defer_fn(function()
-        finish(nil, "No draft received. Check :Copilot status and your Copilot account.")
-      end, 30000)
+      local started = vim.uv.now()
+      local function check_timeout()
+        if finished then
+          return
+        end
+        local now = vim.uv.now()
+        if
+          (auth_started and now - auth_started < 15 * 60 * 1000)
+          or (auth_finished and auth_finished >= started and now - auth_finished < 30000)
+        then
+          vim.defer_fn(check_timeout, 5000)
+          return
+        end
+        finish(
+          nil,
+          "Copilot Chat did not return a draft. Complete its GitHub sign-in if prompted, then retry."
+        )
+      end
+      vim.defer_fn(check_timeout, 30000)
       local requested = pcall(
         chat.ask,
         "Write a single concise Git commit subject. "

@@ -19,7 +19,10 @@ lib.test(
     )
     screen:exec([[
     _G.copilot_calls = 0
-    package.loaded['copilot.client'] = { initialized = true }
+    package.loaded['copilot.client'] = { initialized = true, get = function() return {} end }
+    package.loaded['copilot.api'] = {
+      check_status = function(_, _, done) done(nil, { user = 'fixture', status = 'OK' }) end,
+    }
     package.loaded['copilot.suggestion'] = {
       is_visible = function() return _G.copilot_calls == 1 end,
       next = function() _G.copilot_calls = 1 end,
@@ -54,6 +57,49 @@ lib.test("Copilot reports a first-use download instead of requesting a suggestio
         and note[2] == vim.log.levels.INFO
     ]])
   end, "the installer progress was not reported")
+  screen:close()
+end)
+
+lib.test("Copilot shows how to sign in instead of silently dropping Ctrl+Enter", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.cmd('edit manual.lua')
+    vim.notify = function(msg) _G.copilot_note = msg end
+    package.loaded['copilot.client'] = { initialized = true, get = function() return {} end }
+    package.loaded['copilot.api'] = {
+      check_status = function(_, _, done) done(nil, { status = 'NotSignedIn' }) end,
+    }
+    package.loaded['copilot.suggestion'] = {
+      is_visible = function() return false end,
+      next = function() error('requested while signed out') end,
+    }
+    vim.keymap.set('i', '<C-CR>', require('core.copilot-suggestion').trigger)
+  ]])
+  screen:input("i<C-CR>")
+  h.wait(screen, function()
+    return screen:exec(
+      "return _G.copilot_note and _G.copilot_note:find(':Copilot auth signin', 1, true)"
+    )
+  end, "sign-in instructions were not shown")
+  screen:close()
+end)
+
+lib.test("Copilot shows Chat device sign-in even while the chat window is closed", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.notify = function(msg, _, opts) _G.chat_note = { msg, opts } end
+    require('CopilotChat')
+    local notify = require('CopilotChat.utils.notify')
+    require('plenary.async').run(function()
+      notify.publish(notify.MESSAGE, 'Visit https://github.com/login/device and enter code: MOCK-CODE')
+    end)
+  ]])
+  h.wait(screen, function()
+    return screen:exec([[
+      local note = _G.chat_note
+      return note and note[1]:find('MOCK-CODE', 1, true) and note[2].timeout == 0
+    ]])
+  end, "the device sign-in prompt was hidden")
   screen:close()
 end)
 

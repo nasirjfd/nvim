@@ -27,7 +27,42 @@ function M.trigger()
       if suggestion.is_visible() then
         suggestion.accept()
       else
-        suggestion.next()
+        local server = client.get()
+        if not server then
+          vim.notify("Copilot is not running. Check :Copilot status.", vim.log.levels.WARN)
+          return
+        end
+        require("copilot.api").check_status(
+          server,
+          { options = { localChecksOnly = true } },
+          function(err, status)
+            if
+              pending ~= attempt
+              or vim.api.nvim_get_current_buf() ~= buf
+              or vim.fn.mode() ~= "i"
+            then
+              return
+            end
+            if err then
+              vim.notify(
+                "Could not check Copilot sign-in. Run :Copilot status.",
+                vim.log.levels.WARN
+              )
+            elseif status and status.status == "NotAuthorized" then
+              vim.notify(
+                "This GitHub account is not authorized for Copilot. Check :Copilot status.",
+                vim.log.levels.WARN
+              )
+            elseif not (status and status.user) then
+              vim.notify(
+                "Copilot is signed out. Run :Copilot auth signin, then retry Ctrl+Enter.",
+                vim.log.levels.INFO
+              )
+            else
+              suggestion.next()
+            end
+          end
+        )
       end
     else
       local status = client.setup_pending and require("copilot.lsp.installer").get_status()

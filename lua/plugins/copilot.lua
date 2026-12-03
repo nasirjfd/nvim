@@ -25,8 +25,10 @@ return {
   {
     "CopilotC-Nvim/CopilotChat.nvim",
     lazy = true,
-    main = "CopilotChat",
     dependencies = { "nvim-lua/plenary.nvim" },
-    opts = { log_level = "warn" },
+    config = function()
+      require("CopilotChat").setup({ log_level = "warn" })
+      require("core.commit-sparkle").listen_for_auth()
+    end,
   },
 }
