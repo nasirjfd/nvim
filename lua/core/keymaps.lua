@@ -317,10 +317,15 @@ end
 -- Option+l / Option+h scroll the view right / left like zl / zh: the cursor stays where it is (it
 -- only moves when it would leave the screen). Ghostty sends them as alt+l / alt+h
 -- (ghostty/config: alt+l=csi:108;3u, alt+h=csi:104;3u); Option alone would type ¬ / ˙.
-vim.keymap.set({ "n", "x" }, "<M-l>", "zl", { desc = "Scroll Right" })
-vim.keymap.set({ "n", "x" }, "<M-h>", "zh", { desc = "Scroll Left" })
-vim.keymap.set("i", "<M-l>", "<Cmd>normal! zl<CR>", { desc = "Scroll Right" })
-vim.keymap.set("i", "<M-h>", "<Cmd>normal! zh<CR>", { desc = "Scroll Left" })
+local function scroll_sideways(motion)
+  return function()
+    vim.cmd.normal({ (10 * vim.v.count1) .. motion, bang = true })
+  end
+end
+vim.keymap.set({ "n", "x" }, "<M-l>", scroll_sideways("zl"), { desc = "Scroll Right" })
+vim.keymap.set({ "n", "x" }, "<M-h>", scroll_sideways("zh"), { desc = "Scroll Left" })
+vim.keymap.set("i", "<M-l>", "<Cmd>normal! 10zl<CR>", { desc = "Scroll Right" })
+vim.keymap.set("i", "<M-h>", "<Cmd>normal! 10zh<CR>", { desc = "Scroll Left" })
 
 vim.keymap.set("n", "<M-k>", "v<M-k>", { remap = true, desc = "Expand Selection" })
 vim.keymap.set("x", "<M-k>", function()

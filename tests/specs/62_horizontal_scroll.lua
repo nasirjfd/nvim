@@ -2,7 +2,7 @@
 local lib = require("lib")
 local h = require("support")
 
-lib.test("Option+l and Option+h scroll sideways without moving the cursor", function()
+lib.test("Option+l and Option+h scroll sideways by ten columns", function()
   local dir = h.tmpdir()
   h.write(dir .. "/long.txt", { string.rep("abcdefghij", 40) })
   local screen = h.nvim(dir, 80, 20)
@@ -18,16 +18,23 @@ lib.test("Option+l and Option+h scroll sideways without moving the cursor", func
       screen:input("i")
     end
     local mode_char = ({ normal = "n", visual = "v", insert = "i" })[mode]
-    screen:input("<M-l><M-l><M-l><M-l><M-l>")
+    screen:input("<M-l>")
     h.wait(screen, function()
-      return vim.deep_equal(view(), { 5, 40, mode_char })
-    end, mode .. ": Option+l did not scroll right 5 with the cursor kept: " .. vim.inspect(view()))
-    screen:input("<M-h><M-h>")
+      return vim.deep_equal(view(), { 10, 40, mode_char })
+    end, mode .. ": expected right 10, same cursor: " .. vim.inspect(view()))
+    screen:input(mode == "insert" and "<M-l><M-l>" or "2<M-l>")
     h.wait(screen, function()
-      return vim.deep_equal(view(), { 3, 40, mode_char })
-    end, mode .. ": Option+h did not scroll left 2 with the cursor kept: " .. vim.inspect(view()))
+      return vim.deep_equal(view(), { 30, 40, mode_char })
+    end, mode .. ": repeated scroll did not move right by 20: " .. vim.inspect(view()))
+    screen:input("<M-h>")
+    h.wait(screen, function()
+      return vim.deep_equal(view(), { 20, 40, mode_char })
+    end, mode .. ": expected left 10, same cursor: " .. vim.inspect(view()))
     screen:input("<Esc>")
   end
-  lib.eq({ string.rep("abcdefghij", 40) }, screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+  lib.eq(
+    { string.rep("abcdefghij", 40) },
+    screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+  )
   screen:close()
 end)
