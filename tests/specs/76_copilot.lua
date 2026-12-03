@@ -45,6 +45,58 @@ lib.test("Copilot stays unloaded on ordinary Tab; Ctrl+Enter requests and Tab ac
   screen:close()
 end)
 
+lib.test("Copilot shows loading until its completion responds or is cancelled", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.cmd('edit manual.lua')
+    _G.copilot_request = 0
+    _G.copilot_event = function(id, kind)
+      vim.api.nvim_exec_autocmds('LspRequest', {
+        buffer = 0,
+        data = { client_id = 17, request_id = id, request = {
+          type = kind, method = 'getCompletions',
+        } },
+      })
+    end
+    package.loaded['copilot.client'] = { initialized = true, get = function() return { id = 17 } end }
+    package.loaded['copilot.api'] = {
+      check_status = function(_, _, done) done(nil, { user = 'fixture', status = 'OK' }) end,
+    }
+    package.loaded['copilot.suggestion'] = {
+      is_visible = function() return false end,
+      next = function()
+        _G.copilot_request = _G.copilot_request + 1
+        _G.copilot_event(_G.copilot_request, 'pending')
+      end,
+    }
+    vim.keymap.set('i', '<C-CR>', require('core.copilot-suggestion').trigger)
+  ]])
+  local function shown()
+    return h.find_on_screen(screen, "Copilot thinking") ~= nil
+  end
+  screen:input("i<C-CR>")
+  h.wait(screen, shown, "loading indicator was not displayed")
+  screen:exec("_G.copilot_event(99, 'complete')")
+  lib.ok(shown(), "an unrelated response cleared the indicator")
+  screen:exec("_G.copilot_event(1, 'complete')")
+  h.wait(screen, function()
+    return not shown()
+  end, "an empty completion response did not clear the indicator")
+  screen:input("<C-CR>")
+  h.wait(screen, shown, "a second request did not show loading")
+  screen:exec("_G.copilot_event(2, 'cancel')")
+  h.wait(screen, function()
+    return not shown()
+  end, "cancellation did not clear the indicator")
+  screen:input("<C-CR>")
+  h.wait(screen, shown, "loading did not return after cancellation")
+  screen:input("<Esc>")
+  h.wait(screen, function()
+    return not shown()
+  end, "loading stayed visible after leaving Insert mode")
+  screen:close()
+end)
+
 lib.test("Copilot reports a first-use download instead of requesting a suggestion", function()
   local screen = h.nvim(h.tmpdir())
   screen:exec([[
@@ -52,7 +104,10 @@ lib.test("Copilot reports a first-use download instead of requesting a suggestio
     _G.copilot_note = nil
     vim.notify = function(msg, level) _G.copilot_note = { msg, level } end
     package.loaded['copilot.client'] = { initialized = false, setup_pending = true }
-    package.loaded['copilot.suggestion'] = { next = function() error("requested before installation") end }
+    package.loaded['copilot.suggestion'] = {
+      is_visible = function() return false end,
+      next = function() error("requested before installation") end,
+    }
     package.loaded['copilot.lsp.installer'] = { get_status = function() return { state = 'downloading' } end }
     vim.keymap.set('i', '<C-CR>', require('core.copilot-suggestion').trigger)
   ]])
