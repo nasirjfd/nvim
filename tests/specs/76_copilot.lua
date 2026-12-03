@@ -1,0 +1,137 @@
+local lib = require("lib")
+local h = require("support")
+
+lib.test(
+  "Copilot stays unloaded during typing and Ctrl+Enter requests then accepts a suggestion",
+  function()
+    local screen = h.nvim(h.tmpdir())
+    screen:exec("vim.cmd('edit manual.lua')")
+    screen:input("ityping")
+    h.wait(screen, function()
+      return screen:exec("return vim.api.nvim_get_current_line() == 'typing'")
+    end, "ordinary typing did not work")
+    lib.ok(
+      screen:exec([[
+    return not package.loaded.copilot and not package.loaded.CopilotChat
+      and vim.fn.maparg('<C-CR>', 'i') ~= ''
+  ]]),
+      "Copilot loaded early or Ctrl+Enter was not registered"
+    )
+    screen:exec([[
+    _G.copilot_calls = 0
+    package.loaded['copilot.client'] = { initialized = true }
+    package.loaded['copilot.suggestion'] = {
+      is_visible = function() return _G.copilot_calls == 1 end,
+      next = function() _G.copilot_calls = 1 end,
+      accept = function() _G.copilot_calls = 2 end,
+    }
+    vim.keymap.set('i', '<C-CR>', require('core.copilot-suggestion').trigger)
+  ]])
+    screen:input("<C-CR><C-CR>")
+    h.wait(screen, function()
+      return screen:exec("return _G.copilot_calls == 2")
+    end, "Ctrl+Enter did not request and accept the suggestion")
+    screen:close()
+  end
+)
+
+lib.test(
+  "Copilot sparkle uses the right changes and fills both Git drafts without committing",
+  function()
+    local dir = h.repo({ ["a.txt"] = { "before" }, ["b.txt"] = { "before" } })
+    h.write(dir .. "/a.txt", { "staged-example" })
+    h.git(dir, "add", "a.txt")
+    h.write(dir .. "/b.txt", { "unstaged-example" })
+    h.write(dir .. "/new.txt", { "do-not-send-this-content" })
+    local screen = h.nvim(dir)
+    screen:exec([[
+    _G.drafts = {}
+    local sparkle = require('core.commit-sparkle')
+    sparkle.available = function() return true end
+    package.loaded.CopilotChat = {
+      ask = function(_, opts)
+        assert(opts.headless and not next(opts.tools))
+        local data = opts.functions.commit_diff.resolve()[1].data
+        table.insert(_G.drafts, data)
+        opts.callback({content = 'Draft the change\nextra text'})
+      end,
+    }
+    vim.cmd('CodeDiff scm')
+  ]])
+    h.wait(screen, function()
+      return screen:exec([[
+      local p = require('codediff.ui.lifecycle').get_panel_view(vim.api.nvim_get_current_tabpage())
+      if not p or not p.tree then return false end
+      for row = 1, vim.api.nvim_buf_line_count(p.bufnr) do
+        local node = p.tree:get_node(row)
+        if node and node.data and node.data.path == 'a.txt' then
+          vim.api.nvim_set_current_win(p.winid)
+          vim.api.nvim_win_set_cursor(p.winid, {row, 0})
+          return true
+        end
+      end
+      return false
+    ]])
+    end, "Git pane did not load")
+    h.wait(screen, function()
+      return screen:exec([[
+      local lifecycle = require('codediff.ui.lifecycle')
+      local tab = vim.api.nvim_get_current_tabpage()
+      local s, p = lifecycle.get_session(tab), lifecycle.get_panel_view(tab)
+      if not s or not s.stored_diff_result or not s.modified_bufnr then return false end
+      if s.refresh and (s.refresh.loading or s.refresh.running) then return false end
+      if not vim.api.nvim_buf_get_name(s.modified_bufnr):find('a.txt', 1, true) then return false end
+      vim.api.nvim_set_current_win(p.winid)
+      return true
+    ]])
+    end, "staged diff did not settle")
+    screen:input("c")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Draft (Ctrl+G)") ~= nil
+        and screen:exec("return vim.bo.filetype == 'snacks_input' and vim.fn.mode() == 'i'")
+    end, "normal commit prompt did not show the sparkle")
+    local row, col = h.find_on_screen(screen, "Draft (Ctrl+G)")
+    h.click(screen, row, col + 3)
+    h.wait(screen, function()
+      return screen:exec("return vim.api.nvim_get_current_line() == 'Draft the change'")
+    end, function()
+      return "clicking the normal sparkle did not fill in the subject: "
+        .. vim.inspect(screen:exec("return {vim.fn.getmousepos(), vim.fn.mode(), _G.drafts}"))
+    end)
+    screen:input("<C-c>")
+    h.wait(screen, function()
+      return screen:exec("return vim.bo.filetype == 'codediff-explorer'")
+    end, "normal commit prompt did not close")
+
+    screen:input("ggc")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Draft (Ctrl+G)") ~= nil
+        and screen:exec("return vim.bo.filetype == 'git_branch_commit' and vim.fn.mode() == 'i'")
+    end, "ggc did not show the sparkle")
+    screen:input("my-branch<C-g>")
+    h.wait(screen, function()
+      return screen:exec([[
+      local s = require('core.git-branch-commit').state()
+      return s and vim.api.nvim_buf_get_lines(s.message_buf, 0, 1, false)[1] == 'Draft the change'
+    ]])
+    end, "ggc sparkle did not fill in the subject")
+    local diffs = screen:exec("return _G.drafts")
+    lib.ok(
+      diffs[1]:find("staged-example", 1, true) and not diffs[1]:find("+unstaged-example", 1, true)
+    )
+    lib.ok(diffs[2]:find("+unstaged-example", 1, true) and diffs[2]:find("new.txt", 1, true))
+    lib.ok(not diffs[2]:find("do-not-send-this-content", 1, true))
+    lib.eq("base", vim.trim(h.git(dir, "log", "-1", "--format=%s")), "drafting created a commit")
+    screen:input("<C-c>")
+    h.wait(screen, function()
+      return screen:exec("return not require('core.git-branch-commit').state()")
+    end, "ggc did not close")
+    screen:exec("require('core.commit-sparkle').available = function() return false end")
+    screen:input("ggc")
+    h.wait(screen, function()
+      return screen:exec("return require('core.git-branch-commit').state() ~= nil")
+    end, "ggc did not open without Copilot")
+    lib.ok(not h.find_on_screen(screen, "Draft (Ctrl+G)"), "sparkle was shown without Copilot")
+    screen:close()
+  end
+)

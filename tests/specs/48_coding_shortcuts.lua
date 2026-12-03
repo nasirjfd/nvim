@@ -231,7 +231,7 @@ lib.test(
     lib.ok(
       screen:exec([[
     return vim.fn.maparg('<CR>', 'n') == '' and vim.fn.maparg('<D-i>', 'n') == ''
-      and vim.fn.maparg('<C-CR>', 'n') == '' and vim.fn.maparg('<C-CR>', 'i') == ''
+      and vim.fn.maparg('<C-CR>', 'n') == ''
       and vim.fn.keytrans(vim.keycode('<D-i>')) ~= vim.fn.keytrans(vim.keycode('<Tab>'))
       and vim.fn.keytrans(vim.keycode('<C-CR>')) ~= vim.fn.keytrans(vim.keycode('<CR>'))
   ]]),

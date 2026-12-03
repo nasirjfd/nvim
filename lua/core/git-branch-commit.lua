@@ -319,6 +319,16 @@ function M.open()
       { buffer = buf, once = true, callback = vim.schedule_wrap(M.close) }
     )
   end
+  local sparkle = require("core.commit-sparkle")
+  if sparkle.available() then
+    sparkle.bind(message_win, root, true, { branch_buf, message_buf }, function()
+      if state and state.edited then
+        return api.nvim_buf_get_changedtick(message_buf)
+      end
+      -- A pending preview refresh from the already typed branch is not a manual message edit.
+      return line(branch_buf)
+    end)
+  end
   -- the screen behind dims, like behind every dialog
   require("core.modal-backdrop").dim_behind(branch_win)
   api.nvim_set_current_win(branch_win)

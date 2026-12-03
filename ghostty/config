@@ -71,7 +71,7 @@ keybind = super+shift+z=csi:122;10u
 keybind = super+alt+z=csi:122;11u
 # Cmd+Option+V introduces a variable from the selection in Neovim.
 keybind = super+alt+v=csi:118;11u
-# ctrl+enter runs the request under the cursor of the HTTP Requests pane (modules/http_requests)
+# ctrl+enter requests Copilot in Insert mode, or runs the selected HTTP request / test in its pane
 keybind = ctrl+enter=csi:13;5u
 # cmd+shift+h opens the HTTP Requests pane (modules/http_requests)
 keybind = super+shift+h=csi:104;10u

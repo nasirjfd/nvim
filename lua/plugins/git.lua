@@ -279,7 +279,14 @@ return {
       -- Cursor visibility is owned by core.cursor-visibility, shared with the other sidebars.
       -- reconcile_interval: the file watcher reports every change at once; the timed re-check is only a safety
       -- net. Its default (2 s per repository) ran `git status` 4 times a second, nonstop, with 13 repositories.
-      scm = { empty_view = "buffer", hide_cursor = false, reconcile_interval = 30000 },
+      scm = {
+        empty_view = "buffer",
+        hide_cursor = false,
+        reconcile_interval = 30000,
+        commit_input = function(root, opts, submit)
+          require("core.commit-sparkle").input(root, opts, submit)
+        end,
+      },
       -- Enter opens the selected file at its first change and focuses the diff.
       explorer = { focus_on_select = true },
       keymaps = {
