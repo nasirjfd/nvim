@@ -1,23 +1,21 @@
 local lib = require("lib")
 local h = require("support")
 
-lib.test(
-  "Copilot stays unloaded during typing and Ctrl+Enter requests then accepts a suggestion",
-  function()
-    local screen = h.nvim(h.tmpdir())
-    screen:exec("vim.cmd('edit manual.lua')")
-    screen:input("ityping")
-    h.wait(screen, function()
-      return screen:exec("return vim.api.nvim_get_current_line() == 'typing'")
-    end, "ordinary typing did not work")
-    lib.ok(
-      screen:exec([[
+lib.test("Copilot stays unloaded on ordinary Tab; Ctrl+Enter requests and Tab accepts", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec("vim.cmd('edit manual.lua')")
+  screen:input("i<Tab>typing")
+  h.wait(screen, function()
+    return screen:exec("return vim.api.nvim_get_current_line():match('^%s+typing$') ~= nil")
+  end, "ordinary Tab did not indent")
+  lib.ok(
+    screen:exec([[
     return not package.loaded.copilot and not package.loaded.CopilotChat
       and vim.fn.maparg('<C-CR>', 'i') ~= ''
   ]]),
-      "Copilot loaded early or Ctrl+Enter was not registered"
-    )
-    screen:exec([[
+    "Copilot loaded early or Ctrl+Enter was not registered"
+  )
+  screen:exec([[
     _G.copilot_calls = 0
     package.loaded['copilot.client'] = { initialized = true, get = function() return {} end }
     package.loaded['copilot.api'] = {
@@ -26,17 +24,26 @@ lib.test(
     package.loaded['copilot.suggestion'] = {
       is_visible = function() return _G.copilot_calls == 1 end,
       next = function() _G.copilot_calls = 1 end,
-      accept = function() _G.copilot_calls = 2 end,
+      accept = function()
+        vim.api.nvim_set_current_line(vim.api.nvim_get_current_line() .. ' accepted')
+        _G.copilot_calls = 2
+      end,
     }
     vim.keymap.set('i', '<C-CR>', require('core.copilot-suggestion').trigger)
   ]])
-    screen:input("<C-CR><C-CR>")
-    h.wait(screen, function()
-      return screen:exec("return _G.copilot_calls == 2")
-    end, "Ctrl+Enter did not request and accept the suggestion")
-    screen:close()
-  end
-)
+  screen:input("<C-CR>")
+  h.wait(screen, function()
+    return screen:exec("return _G.copilot_calls == 1")
+  end, "Ctrl+Enter did not request the suggestion")
+  screen:input("<Tab>")
+  h.wait(screen, function()
+    return screen:exec([[
+        return _G.copilot_calls == 2
+          and vim.api.nvim_get_current_line():match('^%s+typing accepted$') ~= nil
+      ]])
+  end, "Tab did not accept the visible suggestion")
+  screen:close()
+end)
 
 lib.test("Copilot reports a first-use download instead of requesting a suggestion", function()
   local screen = h.nvim(h.tmpdir())

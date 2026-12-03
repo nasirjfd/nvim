@@ -54,8 +54,18 @@ return {
           ["<C-j>"] = { "select_next", "fallback" },
           ["<C-k>"] = { "select_prev", "fallback" },
           ["<CR>"] = { "accept", "fallback" },
-          -- Tab accepts the selected item like Enter does; with the menu closed it jumps through snippets
-          ["<Tab>"] = { "accept", "snippet_forward", "fallback" },
+          ["<Tab>"] = {
+            function()
+              local suggestion = package.loaded["copilot.suggestion"]
+              if suggestion and suggestion.is_visible() then
+                -- Blink's expression map runs under textlock. Accept as a command after it returns.
+                return vim.keycode("<Cmd>lua require('copilot.suggestion').accept()<CR>")
+              end
+            end,
+            "accept",
+            "snippet_forward",
+            "fallback",
+          },
         },
         cmdline = {
           enabled = false,
