@@ -35,6 +35,28 @@ lib.test(
   end
 )
 
+lib.test("Copilot reports a first-use download instead of requesting a suggestion", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.cmd('edit manual.lua')
+    _G.copilot_note = nil
+    vim.notify = function(msg, level) _G.copilot_note = { msg, level } end
+    package.loaded['copilot.client'] = { initialized = false, setup_pending = true }
+    package.loaded['copilot.suggestion'] = { next = function() error("requested before installation") end }
+    package.loaded['copilot.lsp.installer'] = { get_status = function() return { state = 'downloading' } end }
+    vim.keymap.set('i', '<C-CR>', require('core.copilot-suggestion').trigger)
+  ]])
+  screen:input("i<C-CR>")
+  h.wait(screen, function()
+    return screen:exec([[
+      local note = _G.copilot_note
+      return note and note[1]:find('Downloading the Copilot server', 1, true)
+        and note[2] == vim.log.levels.INFO
+    ]])
+  end, "the installer progress was not reported")
+  screen:close()
+end)
+
 lib.test(
   "Copilot sparkle uses the right changes and fills both Git drafts without committing",
   function()
