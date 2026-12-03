@@ -142,14 +142,79 @@ function M.show(diagnostic, buf, state)
   })
 end
 
+local function jump_target(buf, win, count)
+  local diagnostics = vim.diagnostic.get(buf)
+  if #diagnostics == 0 then
+    return
+  end
+
+  local forward = count > 0
+  table.sort(diagnostics, function(a, b)
+    if a.severity ~= b.severity then
+      return a.severity < b.severity
+    end
+    if a.lnum ~= b.lnum then
+      return (forward and a.lnum < b.lnum) or (not forward and a.lnum > b.lnum)
+    end
+    if a.col ~= b.col then
+      return (forward and a.col < b.col) or (not forward and a.col > b.col)
+    end
+    if a.namespace ~= b.namespace then
+      return a.namespace < b.namespace
+    end
+    return a.message < b.message
+  end)
+
+  local cursor = api.nvim_win_get_cursor(win)
+  local start = 1
+  if
+    active
+    and active.owner == win
+    and active.buf == buf
+    and vim.deep_equal(active.cursor, cursor)
+    and active.target
+  then
+    if vim.deep_equal(active.target, diagnostics[active.index]) then
+      start = active.index + 1
+    else
+      for i, diagnostic in ipairs(diagnostics) do
+        if vim.deep_equal(active.target, diagnostic) then
+          start = i + 1
+          break
+        end
+      end
+    end
+  elseif diagnostics[1].severity == diagnostics[#diagnostics].severity then
+    -- With only one severity, start at the next position relative to the cursor as usual.
+    for i, diagnostic in ipairs(diagnostics) do
+      local row, col = diagnostic.lnum + 1, diagnostic.col
+      if
+        (forward and (row > cursor[1] or (row == cursor[1] and col > cursor[2])))
+        or (not forward and (row < cursor[1] or (row == cursor[1] and col < cursor[2])))
+      then
+        start = i
+        break
+      end
+    end
+  end
+  local index = (start + math.abs(count) - 2) % #diagnostics + 1
+  return diagnostics[index], index
+end
+
 function M.jump(count)
-  local state = begin(api.nvim_get_current_buf())
+  local bufnr = api.nvim_get_current_buf()
+  local target, index = jump_target(bufnr, api.nvim_get_current_win(), count)
+  local state = begin(bufnr)
+  state.target = target
+  state.index = index
   vim.diagnostic.jump({
-    count = count,
+    diagnostic = target,
+    count = not target and count or nil, -- keep Neovim's message when there are no diagnostics
     on_jump = function(diagnostic, buf)
       M.show(diagnostic, buf, state)
     end,
   })
+  state.cursor = api.nvim_win_get_cursor(state.owner)
   vim.schedule(function()
     if active == state and not state.win then
       close(state) -- no diagnostics, or the buffer changed before the jump callback

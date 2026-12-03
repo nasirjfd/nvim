@@ -68,6 +68,53 @@ lib.test("diagnostic jump with no diagnostics does not open an empty box", funct
   screen:close()
 end)
 
+lib.test("diagnostic jumps exhaust severity tiers in either direction", function()
+  local screen = editor()
+  screen:exec([[
+    vim.diagnostic.reset()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+      'top', 'hint', 'blank', 'error and warning', 'info', 'second error', 'bottom',
+    })
+    local ns = vim.api.nvim_create_namespace('MixedDiagnostics')
+    local other = vim.api.nvim_create_buf(false, true)
+    vim.diagnostic.set(ns, other, {
+      { lnum = 0, col = 0, message = 'Unrelated error', severity = 1 },
+    })
+    vim.diagnostic.set(ns, 0, {
+      { lnum = 5, col = 0, message = 'Second error', severity = 1 },
+      { lnum = 1, col = 0, message = 'Lowest hint', severity = 4 },
+      { lnum = 3, col = 4, message = 'Later column error', severity = 1 },
+      { lnum = 3, col = 0, message = 'First error', severity = 1 },
+      { lnum = 4, col = 0, message = 'Some info', severity = 3 },
+      { lnum = 3, col = 0, message = 'A warning', severity = 2 },
+    })
+  ]])
+  screen:input("gg]d")
+  popup(screen, 4, "First error")
+  screen:input("]d")
+  popup(screen, 4, "Later column error")
+  screen:input("]d")
+  popup(screen, 6, "Second error")
+  screen:input("]d")
+  popup(screen, 4, "A warning")
+  screen:input("]d")
+  popup(screen, 5, "Some info")
+  screen:input("]d")
+  popup(screen, 2, "Lowest hint")
+  screen:input("]d")
+  popup(screen, 4, "First error")
+
+  screen:input("G[d")
+  popup(screen, 6, "Second error")
+  screen:input("[d")
+  popup(screen, 4, "Later column error")
+  screen:input("[d")
+  popup(screen, 4, "First error")
+  screen:input("2[d")
+  popup(screen, 5, "Some info")
+  screen:close()
+end)
+
 lib.test("diagnostic jump card survives offscreen jumps and queued cursor events", function()
   local screen = editor()
   screen:exec([[
@@ -128,7 +175,7 @@ lib.test("diagnostic jump card hides duplicate inline text and restores it on Es
   local screen = editor()
   attach_inline(screen)
   screen:input("[d")
-  popup(screen, 4, "A warning worth reading")
+  popup(screen, 2, "An error that needs attention")
   vim.wait(100)
   lib.ok(
     screen:exec([[
@@ -156,7 +203,7 @@ lib.test("diagnostic jump card preserves disabled inline diagnostics and scrolli
   attach_inline(screen)
   screen:exec("require('tiny-inline-diagnostic').disable(); vim.b.snacks_scroll = false")
   screen:input("]d")
-  popup(screen, 4, "A warning worth reading")
+  popup(screen, 2, "An error that needs attention")
   screen:input("<Esc>")
   vim.wait(100)
   lib.ok(
@@ -175,8 +222,7 @@ lib.test(
     local screen = editor()
     attach_inline(screen)
     screen:input(string.rep("]d[d", 20))
-    vim.wait(200)
-    popup(screen, 2, "An error that needs attention")
+    popup(screen, 4, "A warning worth reading")
     screen:input("j")
     h.wait(screen, function()
       return screen:exec([[
