@@ -82,3 +82,57 @@ lib.test("Git K expands only the selected file row over code with the same highl
   end, "K did not disable expanded-path mode")
   screen:close()
 end)
+
+lib.test("Git Cmd+Shift+K toggles all visible full file names without resizing the pane", function()
+  local names = {
+    "AReallyLongFileNameThatDoesNotFitInsideTheGitPane.php",
+    "BAnotherReallyLongFileNameThatDoesNotFitInsideTheGitPane.php",
+  }
+  local files = {}
+  for _, name in ipairs(names) do
+    files["nested/" .. name] = { "<?php", "old" }
+  end
+  local dir = h.repo(files)
+  for path in pairs(files) do
+    h.write(dir .. "/" .. path, { "<?php", "new" })
+  end
+  local screen = h.nvim(dir, 160, 30)
+  screen:exec("vim.cmd('CodeDiff scm')")
+  h.wait(screen, function()
+    return screen:exec([[
+      local lifecycle = require('codediff.ui.lifecycle')
+      local tab = vim.api.nvim_get_current_tabpage()
+      local s, p = lifecycle.get_session(tab), lifecycle.get_panel_view(tab)
+      if not p or not p.data.current_file_path or not s or not s.stored_diff_result
+        or not s.refresh or s.refresh.loading or s.refresh.running then return false end
+      vim.api.nvim_set_current_win(p.winid)
+      _G.path_overlay_panel = p
+      return true
+    ]])
+  end, "Git preview did not settle")
+  local function pane()
+    return screen:exec([[
+      local win = _G.path_overlay_panel.winid
+      return {vim.api.nvim_get_current_win(), vim.api.nvim_win_get_width(win), vim.api.nvim_win_get_cursor(win)}
+    ]])
+  end
+  local before = pane()
+  screen:input("<D-S-k>")
+  h.wait(screen, function()
+    local first, first_col = h.find_on_screen(screen, names[1])
+    local second, second_col = h.find_on_screen(screen, names[2])
+    return first
+      and second
+      and first ~= second
+      and first_col + #names[1] > before[2]
+      and second_col + #names[2] > before[2]
+  end, "both full names should be visible across the Git pane boundary")
+  lib.eq(before, pane(), "toggle changed the pane size, focus, or selection")
+  screen:input("<D-S-k>")
+  h.wait(screen, function()
+    return screen:exec("return _G.path_overlay_panel.path_overlay == nil")
+      and not h.find_on_screen(screen, names[2])
+  end, "second press did not restore the clipped names")
+  lib.eq(before, pane())
+  screen:close()
+end)
