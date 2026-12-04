@@ -325,8 +325,8 @@ function M.open()
       if state and state.edited then
         return api.nvim_buf_get_changedtick(message_buf)
       end
-      -- A pending preview refresh from the already typed branch is not a manual message edit.
-      return line(branch_buf)
+      -- Typing the branch only refreshes the automatic preview, not a hand-written subject.
+      return false
     end)
   end
   -- the screen behind dims, like behind every dialog

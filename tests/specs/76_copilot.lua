@@ -165,6 +165,34 @@ lib.test("Copilot shows Chat device sign-in even while the chat window is closed
   screen:close()
 end)
 
+lib.test("Copilot finds Auto with a read-only model lookup", function()
+  local screen = h.nvim(h.tmpdir())
+  lib.ok(
+    screen:exec([[
+    package.loaded['CopilotChat.utils.curl'] = {
+      get = function(url, opts)
+        assert(url == 'https://example.test/models' and opts.json_response)
+        assert(opts.headers['x-copilot-base-url'] == nil)
+        return { body = { data = { {
+          id = 'current-model',
+          name = 'Current model',
+          capabilities = { type = 'chat', tokenizer = 'o200k_base' },
+          supported_endpoints = { '/responses' },
+          policy = { state = 'disabled' },
+          model_picker_enabled = true,
+        } } } }
+      end,
+      post = function() error('must not change GitHub model policies') end,
+    }
+    local models = require('core.copilot-draft-client').models({ ['x-copilot-base-url'] = 'https://example.test' })
+    return models[1].id == 'auto' and models[2].id == 'current-model'
+      and models[2].use_responses and not models[2].picker
+  ]]),
+    "the model catalog did not retain Auto and the required endpoint metadata"
+  )
+  screen:close()
+end)
+
 lib.test(
   "Copilot sparkle uses the right changes and fills both Git drafts without committing",
   function()
@@ -176,14 +204,22 @@ lib.test(
     local screen = h.nvim(dir)
     screen:exec([[
     _G.drafts = {}
+    _G.notes = {}
+    vim.notify = function(msg) table.insert(_G.notes, msg) end
     local sparkle = require('core.commit-sparkle')
     sparkle.available = function() return true end
-    package.loaded.CopilotChat = {
+    package.loaded.CopilotChat = {}
+    package.loaded['CopilotChat.client'] = {
       ask = function(_, opts)
-        assert(opts.headless and not next(opts.tools))
-        local data = opts.functions.commit_diff.resolve()[1].data
+        assert(opts.model == 'auto' and opts.headless and not next(opts.tools))
+        assert(#opts.resources == 1)
+        if not _G.failed_once then
+          _G.failed_once = true
+          error('Copilot request failed (HTTP 403)')
+        end
+        local data = opts.resources[1].data
         table.insert(_G.drafts, data)
-        opts.callback({content = 'Draft the change\nextra text'})
+        return {message = {content = '\nDraft the change\nextra text'}}
       end,
     }
     vim.cmd('CodeDiff scm')
@@ -223,9 +259,16 @@ lib.test(
     local row, col = h.find_on_screen(screen, "Draft (Ctrl+G)")
     h.click(screen, row, col + 3)
     h.wait(screen, function()
+      return screen:exec(
+        "return _G.notes[#_G.notes] and _G.notes[#_G.notes]:find('HTTP 403', 1, true)"
+      )
+    end, "the asynchronous Copilot error was hidden")
+    lib.eq("base", screen:exec("return vim.api.nvim_get_current_line()"))
+    screen:input("<C-g>")
+    h.wait(screen, function()
       return screen:exec("return vim.api.nvim_get_current_line() == 'Draft the change'")
     end, function()
-      return "clicking the normal sparkle did not fill in the subject: "
+      return "retrying the normal sparkle did not fill in the subject: "
         .. vim.inspect(screen:exec("return {vim.fn.getmousepos(), vim.fn.mode(), _G.drafts}"))
     end)
     screen:input("<C-c>")
