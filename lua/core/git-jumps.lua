@@ -218,8 +218,8 @@ function M.attach()
   if not graph._focus_commit_change then
     graph._focus_commit_change = true
     local bind_back = graph.bind_back
-    graph.bind_back = function(source, commit)
-      bind_back(source, commit)
+    graph.bind_back = function(source, commit, to_commits)
+      bind_back(source, commit, to_commits)
       local session = require("codediff.ui.lifecycle").get_session(api.nvim_get_current_tabpage())
       if session and api.nvim_get_current_tabpage() ~= source.tabpage then
         commit_origins[session] = { graph = source, hash = commit.hash }
@@ -227,8 +227,10 @@ function M.attach()
       -- Focus the modified pane before its asynchronous diff finishes loading.
       -- CodeDiff's jump_to_first_change then positions it at the first hunk,
       -- and F4 uses that cursor instead of the file list's default line 1.
+      -- A whole-branch review instead starts in its changed-files list.
       if
-        session
+        not to_commits
+        and session
         and session.back
         and session.modified_win
         and api.nvim_win_is_valid(session.modified_win)
