@@ -206,3 +206,60 @@ lib.test("Ctrl+O after gd in a Git diff goes straight back to the diff", functio
   end, "Ctrl+I did not continue from the diff to the definition")
   screen:close()
 end)
+
+lib.test(
+  "gd from an inline branch review does not carry the blue Git cursorline into the editor",
+  function()
+    local dir = h.repo({ ["a.txt"] = { "one", "two" }, ["b.txt"] = { "target" } })
+    h.git(dir, "checkout", "-qb", "feature")
+    h.write(dir .. "/a.txt", { "changed", "two" })
+    h.git(dir, "commit", "-qam", "review this change")
+    local screen = h.nvim(dir)
+    fake_definitions(screen)
+    screen:exec("vim.cmd('edit b.txt'); vim.cmd('CodeDiff graph')")
+    h.wait(screen, function()
+      return screen:exec([[
+      local g = require('codediff.ui.graph').get()
+      local client = vim.lsp.get_clients({ name = 'definition-test' })[1]
+      return g and g.commits[1] and not g.loading and client and client.initialized
+    ]])
+    end, "graph or language server did not load")
+    screen:input("gr")
+    h.wait(screen, function()
+      return screen:exec([[
+      local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
+      return s and s.stored_diff_result and vim.api.nvim_get_current_win() == s.panel.view.winid
+    ]])
+    end, "branch review did not open")
+    screen:input("<CR>")
+    h.wait(screen, function()
+      return screen:exec([[
+      local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
+      if not s or vim.api.nvim_get_current_win() ~= s.modified_win then return false end
+      _G.inline_review_tab = s.tabpage
+      return true
+    ]])
+    end, "Enter did not open the diff")
+    screen:input("t")
+    h.wait(screen, function()
+      return screen:exec([[
+      local s = require('codediff.ui.lifecycle').get_session(_G.inline_review_tab)
+      return s.layout == 'inline' and not s.refresh.loading and not s.refresh.running
+        and vim.api.nvim_get_current_win() == s.modified_win
+    ]])
+    end, "the inline review did not settle")
+    screen:input("gd")
+    h.wait(screen, function()
+      return screen:exec([[
+      return vim.api.nvim_get_current_tabpage() ~= _G.inline_review_tab
+        and vim.fn.expand('%:t') == 'b.txt' and vim.fn.mode() == 'n'
+    ]])
+    end, "gd did not reach the definition in an ordinary editor")
+    local winhl = screen:exec("return vim.wo.winhighlight")
+    lib.ok(
+      not winhl:find("CursorLine:CodeDiffGraphCursorLine", 1, true),
+      "inherited Git highlight: " .. winhl
+    )
+    screen:close()
+  end
+)
