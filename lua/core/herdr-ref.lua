@@ -1,7 +1,11 @@
--- Send an @file#Lstart-end reference (like the VS Code Claude plugin) to the herdr pane labelled "claude".
+-- Send a Git or @file#Lstart-end reference to the herdr pane labelled "claude".
 local M = {}
 
 local script = vim.fn.expand("~/.config/herdr/send-ref.sh")
+
+local function branch_reference(name, branch)
+  return string.format("%s->branch:%s", name, branch)
+end
 
 function M.graph_reference()
   local graphs = package.loaded["codediff.ui.graph"]
@@ -35,7 +39,26 @@ function M.graph_reference()
       branch = head.code == 0 and ("detached HEAD " .. vim.trim(head.stdout)) or branch
     end
   end
-  return string.format("%s->branch:%s", graph.name or vim.fn.fnamemodify(graph.root, ":t"), branch)
+  return branch_reference(graph.name or vim.fn.fnamemodify(graph.root, ":t"), branch)
+end
+
+local function git_pane_reference(panel, line)
+  local node = panel.tree and panel.tree:get_node(line)
+  local data = node and node.data
+  if not data then
+    return nil
+  end
+  if data.type == "repository" then
+    local branch = data.branch
+    if data.detached then
+      branch = data.oid and ("detached HEAD " .. data.oid:sub(1, 7)) or "detached HEAD"
+    end
+    return branch and branch ~= "" and branch_reference(data.name, branch) or nil
+  end
+  -- The explorer's file nodes are untyped. Folders have a path too, but aren't files.
+  if data.type == nil and data.path and data.git_root then
+    return "@" .. vim.fn.fnamemodify(vim.fs.joinpath(data.git_root, data.path), ":.")
+  end
 end
 
 function M.reference(l1, l2)
@@ -43,9 +66,23 @@ function M.reference(l1, l2)
   if graph then
     return graph
   end
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local panel = lifecycle and lifecycle.get_panel_view(vim.api.nvim_get_current_tabpage())
+  if panel and panel.data.kind == "scm" and panel.bufnr == vim.api.nvim_get_current_buf() then
+    return git_pane_reference(panel, vim.fn.line("."))
+  end
   local name = vim.api.nvim_buf_get_name(0)
   if name == "" then
     return nil
+  end
+  -- The original/staged side is a virtual buffer, not a path Claude can open.
+  local virtual_file = package.loaded["codediff.core.virtual_file"]
+  if virtual_file and vim.startswith(name, "codediff://") then
+    local root, _, file = virtual_file.parse_url(name)
+    if not root or not file then
+      return nil
+    end
+    name = vim.fs.joinpath(root, file)
   end
   local path = vim.fn.fnamemodify(name, ":.")
   local ref = "@" .. path .. "#L" .. l1
@@ -69,7 +106,7 @@ function M.send(visual)
   end
   local ref = M.reference(l1, l2)
   if not ref then
-    vim.notify("Buffer has no file", vim.log.levels.WARN)
+    vim.notify("No reference at the cursor", vim.log.levels.WARN)
     return
   end
   vim.system({ script, ref .. " " }, { text = true }, function(res)
