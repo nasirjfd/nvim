@@ -45,6 +45,51 @@ lib.test("graph checkout offers the selected payment branch, not its CSAT descen
   screen:close()
 end)
 
+lib.test("graph checkout shows the surviving branch for a merged commit", function()
+  local dir = h.repo({ ["a.txt"] = { "base" } })
+  h.git(dir, "checkout", "-qb", "merged-feature")
+  h.git(dir, "commit", "-q", "--allow-empty", "-m", "feature tip")
+  local tip = vim.trim(h.git(dir, "rev-parse", "HEAD"))
+  h.git(dir, "checkout", "-q", "main")
+  h.git(
+    dir,
+    "merge",
+    "-q",
+    "--no-ff",
+    "-m",
+    "Merge branch 'merged-feature' into 'main'",
+    "merged-feature"
+  )
+  h.git(dir, "branch", "-d", "merged-feature")
+  local screen = h.nvim(dir)
+  screen:exec("vim.cmd('CodeDiff graph')")
+  h.wait(screen, function()
+    return screen:exec(
+      [[
+      local g = require('codediff.ui.graph').get()
+      if not g or g.loading then return false end
+      for row, commit in ipairs(g.commits) do
+        if commit.hash == (...) then
+          vim.api.nvim_set_current_win(g.winid)
+          vim.api.nvim_win_set_cursor(g.winid, {row, 0})
+          return true
+        end
+      end
+      return false
+    ]],
+      { tip }
+    )
+  end, "merged commit did not load in the graph")
+  screen:input("<Space>")
+  h.wait(screen, function()
+    return screen:exec([[
+      local p = Snacks.picker.get({source='select'})[1]
+      return p and #p:items() == 1 and p:items()[1].item.name == 'main'
+    ]])
+  end, "checkout picker did not offer main for the merged commit")
+  screen:close()
+end)
+
 lib.test("branch lists are wide and show who made each branch's last commit", function()
   local dir = h.repo({ ["a.txt"] = { "base" } })
   h.git(dir, "checkout", "-qb", "a/core-387-add-a-new-webhook-for-pickup-fail-webhook-retry")
