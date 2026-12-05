@@ -28,9 +28,9 @@ The user works on this config from more than one machine; every machine must end
 
 ## OpenCode agents
 
-In `~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/opencode.json`), set `default_agent` to `build`. Rename the `agents` key `sol-orchestrator` to `sol-deepseek` and keep the primary agent's existing definition and the `deepseek-worker` subagent unchanged. If both keys already exist, compare their definitions before removing the old key.
+In `~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/opencode.json`), rename the `agents` key `sol-orchestrator` to `sol-deepseek` if present, and keep the primary agent's existing definition and the `deepseek-worker` subagent unchanged. If both keys already exist, compare their definitions before removing the old key.
 
-Install the optional `sol-luna` primary agent and read-only `luna-worker` from the shared profile with `zsh opencode/install.sh`, then `opencode reload`. The source of truth is `opencode/sol-luna.json`: Sol (`openai/gpt-6.1-sol`) orchestrates, Luna (`openai/gpt-6-luna#high`) researches and reviews. Build remains the default. Preserve unrelated settings and any existing DeepSeek agents; do not create a DeepSeek profile on machines that do not have one. See `opencode/README.md` for selecting the agent and the separate session model.
+Install the Sol–Luna profile on the default Build agent with `zsh opencode/install.sh`. The source of truth is `opencode/sol-luna.json`: Sol (`openai/gpt-6.1-sol`) orchestrates and can edit outside the workspace, while the read-only Luna worker (`openai/gpt-6-luna#high`) researches and reviews. Preserve unrelated settings and any existing DeepSeek agents; do not create a DeepSeek profile on machines that do not have one. See `opencode/README.md` for switching an existing session to Build.
 
 ## gtab is retired (removed 2026-11-23): clean it up on every machine
 

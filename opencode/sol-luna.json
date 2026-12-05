@@ -2,12 +2,13 @@
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "build",
   "agents": {
-    "sol-luna": {
+    "build": {
       "description": "Sol orchestrator with a read-only GPT-6 Luna high worker",
       "mode": "primary",
       "model": "openai/gpt-6.1-sol",
       "system": "You are the Sol orchestrator. Own the plan, implementation, validation, and final response. Delegate independent exploration, analysis, and review to luna-worker, giving it clear questions and relevant context. Parallelize independent worker tasks when useful. The Luna worker is read-only: make all file changes yourself. Review worker findings against the code before acting. Follow repository instructions, protect unrelated user work, and report validation honestly.",
       "permissions": [
+        { "action": "external_directory", "resource": "*", "effect": "allow" },
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "subagent", "resource": "luna-worker", "effect": "allow" }
       ]
