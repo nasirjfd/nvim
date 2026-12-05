@@ -55,21 +55,20 @@ node=$(command -v node 2>/dev/null || find "$HOME/.nvm/versions/node" -path '*/b
 
 print "== OpenCode"
 opencode_config=${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json
-if jq -e '.default_agent == "build" and .agents["sol-deepseek"].mode == "primary"
+if jq -e '.default_agent == "build"
+    and ((.agents | has("sol-deepseek") | not) or .agents["sol-deepseek"].mode == "primary")
     and (.agents | has("sol-orchestrator") | not)' "$opencode_config" >/dev/null 2>&1; then
-  ok "OpenCode defaults to build; sol-deepseek is available"
+  ok "OpenCode defaults to build; any existing DeepSeek profile keeps its current name"
 else
   fix "OpenCode default or Sol-DeepSeek setup in $opencode_config: follow 'OpenCode agents' in AGENTS.md"
 fi
-if jq -e '.agents as $a | $a["sol-luna"].mode == "primary"
-    and $a["sol-luna"].model == $a["sol-deepseek"].model
-    and $a["luna-worker"].mode == "subagent"
-    and $a["luna-worker"].model == "openai/gpt-6-luna#high"
-    and ($a["sol-luna"].permissions | any(.action == "subagent" and .resource == "luna-worker" and .effect == "allow"))' \
+if jq -e --slurpfile profile "$REPO/opencode/sol-luna.json" \
+    '.default_agent == "build" and .agents["sol-luna"] == $profile[0].agents["sol-luna"]
+    and .agents["luna-worker"] == $profile[0].agents["luna-worker"]' \
     "$opencode_config" >/dev/null 2>&1; then
   ok "OpenCode sol-luna uses Sol and a Luna high worker"
 else
-  fix "OpenCode Sol-Luna setup in $opencode_config: follow 'OpenCode agents' in AGENTS.md"
+  fix "OpenCode Sol-Luna setup in $opencode_config: zsh $REPO/opencode/install.sh && opencode reload (see opencode/README.md)"
 fi
 
 print "== plugins (installed = lazy-lock.json)"

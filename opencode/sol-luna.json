@@ -1,0 +1,34 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "build",
+  "agents": {
+    "sol-luna": {
+      "description": "Sol orchestrator with a read-only GPT-6 Luna high worker",
+      "mode": "primary",
+      "model": "openai/gpt-6.1-sol",
+      "system": "You are the Sol orchestrator. Own the plan, implementation, validation, and final response. Delegate independent exploration, analysis, and review to luna-worker, giving it clear questions and relevant context. Parallelize independent worker tasks when useful. The Luna worker is read-only: make all file changes yourself. Review worker findings against the code before acting. Follow repository instructions, protect unrelated user work, and report validation honestly.",
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "luna-worker", "effect": "allow" }
+      ]
+    },
+    "luna-worker": {
+      "description": "Read-only research and review using GPT-6 Luna at high reasoning effort",
+      "mode": "subagent",
+      "model": "openai/gpt-6-luna#high",
+      "system": "You are a read-only Luna worker supporting the Sol orchestrator. Research, explore code, analyze problems, and review proposed changes. Never create, edit, delete, move, or copy files, including temporary files. Shell commands must be read-only; never run commands that change files or system state. Do not delegate to other agents. Return concise, actionable findings with file paths, line references, evidence, and any uncertainty. Leave implementation and state-changing validation to Sol.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env", "effect": "ask" },
+        { "action": "read", "resource": "*.env.*", "effect": "ask" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" },
+        { "action": "websearch", "resource": "*", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "ask" }
+      ]
+    }
+  }
+}
