@@ -7,6 +7,7 @@ local api = vim.api
 local returns = {}
 local forward = {}
 local origins = {}
+local commit_origins = setmetatable({}, { __mode = "k" })
 local navigating = false
 local leaving_for_jump = false
 
@@ -115,6 +116,45 @@ local function jump(direction)
   api.nvim_feedkeys(vim.keycode(direction == "back" and "<C-o>" or "<C-i>"), "nx", false)
 end
 
+local function return_to_graph()
+  local graphs = package.loaded["codediff.ui.graph"]
+  if not graphs then
+    return
+  end
+  local tab = api.nvim_get_current_tabpage()
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local session = lifecycle and lifecycle.get_session(tab)
+  local origin = session and commit_origins[session]
+  local graph = origin and origin.graph or graphs.get(tab)
+  if not graph or graphs.get(graph.tabpage) ~= graph or not api.nvim_win_is_valid(graph.winid) then
+    return
+  end
+
+  local mode = vim.fn.mode()
+  if mode:sub(1, 1) == "i" then
+    vim.cmd.stopinsert()
+  elseif mode == "v" or mode == "V" or mode == "\22" then
+    vim.cmd.normal({ args = { vim.keycode("<Esc>") }, bang = true })
+  end
+  if origin and not lifecycle.close(tab) then
+    return
+  end
+  if not api.nvim_win_is_valid(graph.winid) then
+    return
+  end
+  focus(graph.winid)
+  if origin then
+    for line, commit in ipairs(graph.commits) do
+      if commit.hash == origin.hash then
+        api.nvim_win_set_cursor(graph.winid, { line, 0 })
+        -- Keep Enter from reopening the old details while the cursor-move debounce runs.
+        require("codediff.ui.graph.details").show(graph, commit)
+        break
+      end
+    end
+  end
+end
+
 function M.setup()
   local previous
   local group = api.nvim_create_augroup("GitLayoutHistory", { clear = true })
@@ -150,6 +190,12 @@ function M.setup()
       jump("forward")
     end
   end, { desc = "Jump forward (whole Git view)" })
+  vim.keymap.set(
+    { "n", "i", "x" },
+    "<C-Esc>",
+    return_to_graph,
+    { desc = "Return to the Git Graph commit" }
+  )
 end
 
 --- In a diff pane: open the same file in an editor tab before a jump (gd, gr, …) so the jump
@@ -172,9 +218,12 @@ function M.attach()
   if not graph._focus_commit_change then
     graph._focus_commit_change = true
     local bind_back = graph.bind_back
-    graph.bind_back = function(...)
-      bind_back(...)
+    graph.bind_back = function(source, commit)
+      bind_back(source, commit)
       local session = require("codediff.ui.lifecycle").get_session(api.nvim_get_current_tabpage())
+      if session and api.nvim_get_current_tabpage() ~= source.tabpage then
+        commit_origins[session] = { graph = source, hash = commit.hash }
+      end
       -- Focus the modified pane before its asynchronous diff finishes loading.
       -- CodeDiff's jump_to_first_change then positions it at the first hunk,
       -- and F4 uses that cursor instead of the file list's default line 1.

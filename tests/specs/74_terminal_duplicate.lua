@@ -2,10 +2,11 @@ local lib = require("lib")
 local h = require("support")
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
 
-lib.test("Ghostty forwards shifted Cmd J and K instead of pasting a screen-file path", function()
+lib.test("Ghostty forwards shifted Cmd J/K and Ctrl+Escape as distinct Neovim keys", function()
   local config = vim.fn.readfile(root .. "/ghostty/config")
   lib.ok(vim.tbl_contains(config, "keybind = super+shift+j=csi:106;10u"))
   lib.ok(vim.tbl_contains(config, "keybind = super+shift+k=csi:107;10u"))
+  lib.ok(vim.tbl_contains(config, "keybind = ctrl+escape=csi:27;5u"))
 end)
 
 lib.test(
@@ -72,6 +73,14 @@ lib.test(
           key[1] .. " opened Find or lost the visual selection"
         )
       end
+      screen:exec([[
+        vim.cmd('normal! \27')
+        vim.keymap.set('n', '<C-Esc>', function() _G.ctrl_escape = true end)
+      ]])
+      vim.fn.chansend(job, "\27[27;5u")
+      h.wait(screen, function()
+        return screen:exec("return _G.ctrl_escape == true")
+      end, "terminal Ctrl+Escape was not decoded as <C-Esc>")
     end, debug.traceback)
     if rpc then
       pcall(screen.exec, screen, "vim.cmd('qa!')")

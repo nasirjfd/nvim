@@ -73,6 +73,77 @@ for _, pane in ipairs({ "panel", "original", "modified" }) do
   end)
 end
 
+lib.test(
+  "Ctrl+Escape jumps directly to the originating commit from details and every diff pane",
+  function()
+    local dir = h.repo({ ["a.txt"] = { "one", "two", "three" } })
+    h.write(dir .. "/a.txt", { "one", "changed", "three" })
+    h.git(dir, "commit", "-qam", "commit to inspect")
+    local screen = h.nvim(dir)
+    screen:exec("vim.cmd('CodeDiff graph')")
+    h.wait(screen, function()
+      return screen:exec([[
+      local g = require('codediff.ui.graph').get()
+      if not (g and not g.loading and #g.commits == 2 and g.details and next(g.details.files or {})) then return false end
+      _G.graph_tab = g.tabpage
+      return true
+    ]])
+    end, "commit details did not load")
+
+    local function enter_details()
+      screen:input("<CR>")
+      h.wait(screen, function()
+        return screen:exec("return vim.bo.filetype == 'codediff-graph-details'")
+      end, "Enter did not focus commit details")
+    end
+
+    local function check_return(from)
+      h.wait(screen, function()
+        return screen:exec([[
+        local g = require('codediff.ui.graph').get(_G.graph_tab)
+        if not g or vim.api.nvim_get_current_win() ~= g.winid then return false end
+        local line = vim.api.nvim_win_get_cursor(g.winid)[1]
+        local commit = g.commits[line]
+        return commit and commit.subject == 'commit to inspect' and vim.fn.mode() == 'n'
+          and g.details.commit and g.details.commit.hash == commit.hash
+      ]])
+      end, "Ctrl+Escape did not return directly to the commit from " .. from)
+    end
+
+    enter_details()
+    screen:input("<C-Esc>")
+    check_return("commit details")
+
+    for _, pane in ipairs({ "panel", "original", "modified" }) do
+      enter_details()
+      screen:input("<CR>")
+      h.wait(screen, function()
+        return screen:exec(
+          [[
+        local tab = vim.api.nvim_get_current_tabpage()
+        local s = require('codediff.ui.lifecycle').get_session(tab)
+        if not s or not s.back or not s.stored_diff_result or not s.panel.view then return false end
+        local pane = ...
+        local win = pane == 'panel' and s.panel.view.winid or s[pane .. '_win']
+        if not win or not vim.api.nvim_win_is_valid(win) then return false end
+        vim.api.nvim_set_current_win(win)
+        _G.diff_tab = tab
+        -- Moving the cursor in the inactive graph must not change where the diff returns.
+        local g = require('codediff.ui.graph').get(_G.graph_tab)
+        vim.api.nvim_win_set_cursor(g.winid, {2, 0})
+        return true
+      ]],
+          { pane }
+        )
+      end, "commit diff did not open")
+      screen:input((pane == "modified" and "2GV" or "") .. "<C-Esc>")
+      check_return(pane)
+      lib.eq(false, screen:exec("return vim.api.nvim_tabpage_is_valid(_G.diff_tab)"))
+    end
+    screen:close()
+  end
+)
+
 lib.test("Escape still keeps the regular Git sidebar open", function()
   local dir = h.repo({ ["a.txt"] = { "one" } })
   h.write(dir .. "/a.txt", { "changed" })
@@ -85,7 +156,7 @@ lib.test("Escape still keeps the regular Git sidebar open", function()
     ]])
   end, "Git sidebar did not load")
   local tab = screen:exec("return vim.api.nvim_get_current_tabpage()")
-  screen:input("<Esc>")
+  screen:input("<Esc><C-Esc>")
   lib.eq(tab, screen:exec("return vim.api.nvim_get_current_tabpage()"))
   lib.eq("codediff-explorer", screen:exec("return vim.bo.filetype"))
   screen:close()
