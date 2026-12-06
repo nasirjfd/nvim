@@ -333,6 +333,35 @@ lib.test("GitLab project API encodes namespace slashes as a single project param
   screen:close()
 end)
 
+lib.test("GitLab comment deletion sends DELETE and accepts a 204 without JSON", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.system = function(args, opts, cb)
+      _G.deletion = { args = args, has_input = opts.stdin ~= nil }
+      cb({ code = 0, stdout = "" })
+    end
+    require('core.gitlab-client').api({ host = 'gitlab.invalid', project = 'team/project' },
+      'merge_requests/42/discussions/thread/notes/91', { method = 'DELETE' },
+      function(err) _G.deleted = err or true end)
+  ]])
+  h.wait(screen, function()
+    return screen:exec("return _G.deleted == true")
+  end, "the empty response from DELETE was not treated as success")
+  lib.eq({
+    args = {
+      "glab",
+      "api",
+      "--hostname",
+      "gitlab.invalid",
+      "--method",
+      "DELETE",
+      "projects/team%2fproject/merge_requests/42/discussions/thread/notes/91",
+    },
+    has_input = false,
+  }, screen:exec("return _G.deletion"))
+  screen:close()
+end)
+
 for _, code in ipairs({ "401", "403", "404", "500", "network" }) do
   local status = code
   lib.test("GitLab MR picker distinguishes authentication from " .. status .. " errors", function()
@@ -462,7 +491,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     local base, head = ...
     local client = require('core.gitlab-client')
     client.available = function() return true end
-    _G.sent, _G.choices = {}, {}
+    _G.sent, _G.choices, _G.deletes, _G.confirms = {}, {}, {}, {}
     _G.progress, _G.hidden = {}, {}
     Snacks.notifier.notify = function(msg, _, opts)
       if opts.timeout == false then
@@ -479,7 +508,11 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       created_at = os.date('!%Y-%m-%dT%H:%M:%SZ', os.time() - 7200) }
     client.api = function(ctx, path, opts, done)
       assert(ctx.host == 'gitlab.invalid' and ctx.project == 'company/packages/project')
-      if opts and opts.body then
+      if opts and opts.method == 'DELETE' then
+        assert(path == 'merge_requests/42/discussions/posted/notes/103', path)
+        _G.deletes[#_G.deletes + 1] = path
+        done(nil, {})
+      elseif opts and opts.body then
         table.insert(_G.sent, { path = path, body = opts.body })
         done(nil, {})
       elseif path == 'user' then
@@ -500,17 +533,17 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       else
         assert(path:match('/discussions$'), path)
         local threads = { { id = 'thread-42', notes = {
-          { author = { name = 'Grace' }, body = 'Can you explain this?',
+          { id = 101, author = { id = 12, name = 'Grace' }, body = 'Can you explain this?',
             position = vim.tbl_extend('force', _G.refs, { old_path = 'a.txt', new_path = 'a.txt', new_line = 1 }) },
-          { author = { name = 'Me' }, body = 'My earlier reply' },
+          { id = 102, author = { id = 11, name = 'Me' }, body = 'My earlier reply' },
         } }, { id = 'old-thread', notes = {
-          { author = { name = 'Another reviewer' }, body = 'Comment on the removed line',
+          { id = 104, author = { id = 13, name = 'Another reviewer' }, body = 'Comment on the removed line',
             position = vim.tbl_extend('force', _G.refs, { old_path = 'a.txt', new_path = 'a.txt', old_line = 1 }) },
         } } }
-        if _G.sent[1] then
+        if _G.sent[1] and #_G.deletes == 0 then
           local posted = _G.sent[1].body
           threads[#threads + 1] = { id = 'posted', notes = {
-            { author = { name = 'Me' }, body = posted.body, position = posted.position },
+            { id = 103, author = { id = 11, name = 'Me' }, body = posted.body, position = posted.position },
           } }
         end
         done(nil, threads)
@@ -523,9 +556,16 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     end
     vim.ui.select = function(items, opts, done)
       _G.choices[#_G.choices + 1] = opts.format_item(items[1])
+      if opts.prompt == 'Remove one of your GitLab comments' then
+        _G.remove_options = vim.tbl_map(opts.format_item, items)
+        return done(items[2])
+      end
       done(not _G.cancel_picker and items[1] or nil)
     end
-    vim.fn.confirm = function() return 1 end
+    vim.fn.confirm = function(prompt)
+      table.insert(_G.confirms, prompt)
+      return 1
+    end
     vim.cmd('CodeDiff scm')
   ]],
     { base, head }
@@ -542,7 +582,9 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   h.wait(screen, function()
     return screen:exec([[
       local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
-      if not s or not s.back or not s.stored_diff_result or vim.fn.bufname():find('CodeDiff Explorer', 1, true) == nil then return false end
+      if not s or not s.panel.data.snapshot or not s.back or not s.stored_diff_result then return false end
+      if not s.refresh or s.refresh.loading or s.refresh.running then return false end
+      if vim.fn.bufname():find('CodeDiff Explorer', 1, true) == nil then return false end
       local files = s.panel.data.status_result.unstaged
       return #files == 1 and files[1].path == 'a.txt' and vim.wo.winbar:find('Approve', 1, true) ~= nil
     ]])
@@ -562,18 +604,33 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
       return lines:find('Approve this merge request', 1, true)
         and lines:find('Refresh this merge request', 1, true)
-        and lines:find('Toggle list/tree view', 1, true)
+        and lines:find('Comment on the changed line', 1, true)
+        and lines:find('Comment on a removed line', 1, true)
+        and lines:find('Remove one of your comments', 1, true)
+        and not lines:find('Next hunk', 1, true)
+        and not lines:find('Previous hunk', 1, true)
+        and not lines:find('Toggle list/tree view', 1, true)
         and not lines:find('Stage all files', 1, true)
         and not lines:find('Check out or create a branch', 1, true)
     ]])
   end, "the files pane did not show review-specific shortcuts")
   screen:input("?")
+  h.wait(screen, function()
+    return screen:exec("return vim.bo.filetype == 'codediff-explorer'")
+  end, "the shortcuts popup did not close")
   screen:exec([[
     require('codediff.ui.refresh').request(vim.api.nvim_get_current_tabpage(), { full = true },
       function() _G.snapshot_refreshed = true end)
   ]])
   h.wait(screen, function()
-    return screen:exec("return _G.snapshot_refreshed == true")
+    return screen:exec([[
+      local life = require('codediff.ui.lifecycle')
+      local tab = vim.api.nvim_get_current_tabpage()
+      local s = life.get_session(tab)
+      if not _G.snapshot_refreshed or not s or not s.refresh or s.refresh.loading or s.refresh.running then return false end
+      require('codediff.ui.view.actions.panes').focus_explorer({ tabpage = tab })
+      return vim.api.nvim_get_current_win() == life.get_panel_view(tab).winid
+    ]])
   end, "review refresh did not settle")
   lib.eq(
     { "a.txt" },
@@ -623,10 +680,10 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     "a deleted line should have its own box in inline mode"
   )
   screen:exec("vim.api.nvim_win_set_cursor(0, { 1, 0 })")
-  screen:input("gc")
+  screen:input("c")
   h.wait(screen, function()
     return screen:exec("return vim.bo.buftype == 'nofile' and vim.fn.mode() == 'i'")
-  end, "gc did not open the comment editor")
+  end, "c did not open the comment editor")
   screen:input("Looks good<C-CR>")
   h.wait(screen, function()
     return screen:exec("return #_G.sent == 1")
@@ -647,13 +704,38 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     return h.find_on_screen(screen, "Looks good") ~= nil
       and screen:exec("return vim.bo.buftype == 'nofile' and not vim.bo.modifiable")
   end, "the newly posted comment did not appear inline")
+  lib.eq({}, screen:exec("return _G.confirms"), "adding a comment must not ask for confirmation")
+  local function removal_prompt()
+    screen:input("r")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Remove your comment #103 from !42?") ~= nil
+    end, "r did not open the selected comment's removal popup")
+  end
+  removal_prompt()
+  lib.eq(
+    { "#102 · My earlier reply", "#103 · Looks good" },
+    screen:exec("return _G.remove_options")
+  )
+  screen:input("n")
+  h.wait(screen, function()
+    return screen:exec([[
+      local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
+      return s and vim.api.nvim_get_current_win() == s.modified_win
+    ]])
+  end, "cancel did not return to the diff")
+  lib.eq({}, screen:exec("return _G.deletes"), "cancel must not delete a comment")
+  removal_prompt()
+  screen:input("y")
+  h.wait(screen, function()
+    return screen:exec("return #_G.deletes == 1") and not h.find_on_screen(screen, "Looks good")
+  end, "confirmed deletion did not remove the note from the diff")
   screen:input("gD")
   h.wait(screen, function()
     return screen:exec(
       "return vim.fn.search('My earlier reply', 'nw') > 0 and vim.bo.buftype == 'nofile'"
     )
   end, "existing comments were not shown")
-  screen:input("r")
+  screen:input("R")
   h.wait(screen, function()
     return screen:exec("return vim.bo.buftype == 'nofile' and vim.fn.mode() == 'i'")
   end, "reply editor did not open")
@@ -663,6 +745,23 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       "return _G.sent[2] and _G.sent[2].path == 'merge_requests/42/discussions/thread-42/notes'"
     )
   end, "reply did not target the existing discussion")
+  screen:input("C")
+  h.wait(screen, function()
+    return screen:exec("return vim.bo.modifiable and vim.fn.mode() == 'i'")
+  end, "C did not open the editor for the removed line")
+  screen:input("Removed line note<C-CR>")
+  h.wait(screen, function()
+    return screen:exec([[
+      local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
+      return _G.sent[3] and vim.api.nvim_get_current_win() == s.modified_win
+    ]])
+  end, "the removed-line comment did not post")
+  lib.eq(1, screen:exec("return _G.sent[3].body.position.old_line"))
+  lib.eq(
+    {},
+    screen:exec("return _G.confirms"),
+    "posting replies and removed-line comments must not ask"
+  )
   screen:exec([[
     local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_set_current_win(s.modified_win)
@@ -692,13 +791,13 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   h.wait(screen, function()
     return screen:exec("return _G.notes[1] and _G.notes[1]:find('MR diff changed', 1, true) ~= nil")
   end, "approval did not detect a new MR revision")
-  lib.eq(2, screen:exec("return #_G.sent"))
+  lib.eq(3, screen:exec("return #_G.sent"))
   screen:exec("_G.mr.diff_refs = _G.refs")
   screen:input("gA")
   h.wait(screen, function()
-    return screen:exec("return _G.sent[3] and _G.sent[3].path == 'merge_requests/42/approve'")
+    return screen:exec("return _G.sent[4] and _G.sent[4].path == 'merge_requests/42/approve'")
   end, "approval did not reach the API")
-  lib.eq({ sha = head }, screen:exec("return _G.sent[3].body"))
+  lib.eq({ sha = head }, screen:exec("return _G.sent[4].body"))
   screen:exec("_G.cancel_picker = true")
   screen:input("<Esc>")
   h.wait(screen, function()

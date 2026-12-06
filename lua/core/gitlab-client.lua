@@ -35,14 +35,16 @@ function M.api(ctx, endpoint, options, done)
     -- '/', so use component encoding here rather than producing extra route segments.
     or ("projects/" .. vim.uri_encode(ctx.project, "rfc2396") .. "/" .. endpoint)
   local args = { "glab", "api", "--hostname", ctx.host }
-  if options.body then
+  if options.method == "DELETE" then
+    vim.list_extend(args, { "--method", "DELETE" })
+  elseif options.body then
     vim.list_extend(args, { "--method", "POST", "--input", "-" })
   end
   args[#args + 1] = path
   run(args, {
     cwd = ctx.root,
     text = true,
-    stdin = options.body and vim.json.encode(options.body) or nil,
+    stdin = options.method ~= "DELETE" and options.body and vim.json.encode(options.body) or nil,
     env = options.env,
     timeout = 30000,
   }, function(result)
@@ -50,6 +52,9 @@ function M.api(ctx, endpoint, options, done)
       local status = (result.stderr or ""):match("HTTP (%d%d%d)")
       local detail = status and ("HTTP " .. status) or ("exit " .. result.code)
       return done("GitLab request failed (" .. detail .. ")", nil, status)
+    end
+    if options.method == "DELETE" and vim.trim(result.stdout or "") == "" then
+      return done(nil, {})
     end
     local ok, data = pcall(vim.json.decode, result.stdout or "")
     if not ok or type(data) ~= "table" then

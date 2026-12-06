@@ -245,6 +245,13 @@ local function float(lines, title, editable, fit)
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = editable
   local width = math.max(1, math.min(88, vim.o.columns - 6))
+  if fit then
+    local content = vim.fn.strdisplaywidth(title)
+    for _, line in ipairs(lines) do
+      content = math.max(content, vim.fn.strdisplaywidth(line))
+    end
+    width = math.min(width, content + 2)
+  end
   local height = math.max(1, math.min(fit and #lines or 16, vim.o.lines - 6))
   local win = api.nvim_open_win(buf, true, {
     relative = "editor",
@@ -265,31 +272,22 @@ local function float(lines, title, editable, fit)
   return buf, win
 end
 
-local function shortcut_help(review, panel)
-  local rows = {}
-  local function add(key, desc)
-    rows[#rows + 1] = ("  %-16s %s"):format(key, desc)
+local function shortcut_help(actions, comment_action)
+  local rows = { ("  %-6s %s"):format("c", comment_action[2] .. " (diff)") }
+  for _, key in ipairs({ "C", "r", "gD", "gA", "gR", "<Esc>" }) do
+    rows[#rows + 1] = ("  %-6s %s"):format(key, actions[key][2])
   end
-  add("j / k", "Move through the changed files")
-  local mappings = api.nvim_buf_get_keymap(panel.bufnr, "n")
-  table.sort(mappings, function(a, b)
-    return a.lhs < b.lhs
-  end)
-  for _, map in ipairs(mappings) do
-    if map.desc and lifecycle().owns_keymap(review.tab, map.lhs, "n", panel.bufnr) then
-      add(map.lhs, map.desc)
+  local origin = api.nvim_get_current_win()
+  local buf, win = float(rows, " Merge request shortcuts ", false, true)
+  local function close()
+    api.nvim_win_close(win, true)
+    if api.nvim_win_is_valid(origin) then
+      api.nvim_set_current_win(origin)
     end
   end
-  vim.list_extend(rows, {
-    "",
-    "  In the diff",
-    "  gd               Jump to the definition of the member under the cursor",
-    "  gc               Comment on the changed line",
-  })
-  local buf, win = float(rows, " Merge request shortcuts ", false, true)
-  vim.keymap.set("n", "?", function()
-    api.nvim_win_close(win, true)
-  end, { buffer = buf })
+  for _, key in ipairs({ "?", "q", "<Esc>" }) do
+    vim.keymap.set("n", key, close, { buffer = buf, nowait = true })
+  end
 end
 
 local function compose(review, title, suffix, position)
@@ -305,9 +303,6 @@ local function compose(review, title, suffix, position)
       if posting or not api.nvim_win_is_valid(win) or not active(review) then
         return
       end
-      if vim.fn.confirm("Post this comment to GitLab?", "&Post\n&Cancel", 2) ~= 1 then
-        return
-      end
       posting = true
       post(review, suffix, { body = body, position = position }, function(sent)
         posting = false
@@ -316,12 +311,81 @@ local function compose(review, title, suffix, position)
         end
       end)
     end)
-  end, { buffer = buf, desc = "Confirm and post GitLab comment" })
+  end, { buffer = buf, desc = "Post GitLab comment" })
   vim.cmd.startinsert()
 end
 
 local function thread_notes(thread)
   return type(thread.notes) == "table" and thread.notes or {}
+end
+
+local function remove_comment(review, threads, closed)
+  if not review.user_id then
+    return notify("Could not verify your GitLab identity", vim.log.levels.WARN)
+  end
+  local items = {}
+  for _, thread in ipairs(threads) do
+    if type(thread.id) == "string" and thread.id ~= "" then
+      for _, note in ipairs(thread_notes(thread)) do
+        local id = note.id
+        if
+          not note.system
+          and type(note.author) == "table"
+          and note.author.id == review.user_id
+          and type(id) == "number"
+          and id > 0
+          and id % 1 == 0
+        then
+          items[#items + 1] = { thread = thread, note = note }
+        end
+      end
+    end
+  end
+  if #items == 0 then
+    return notify("No comments of yours to remove here")
+  end
+  local function confirm(item)
+    if not active(review) then
+      return
+    end
+    require("codediff.ui.graph.confirm").ask({
+      title = "Remove GitLab comment",
+      lines = {
+        ("Remove your comment #%d from !%d?"):format(item.note.id, review.mr.iid),
+        picker.clip(one_line(item.note.body), math.max(1, math.min(72, vim.o.columns - 10))),
+      },
+      yes = "Remove",
+      no = "Cancel",
+      danger = true,
+    }, function()
+      if not active(review) or review.removing then
+        return
+      end
+      review.removing = true
+      local route = ("%s/discussions/%s/notes/%d"):format(
+        review.endpoint,
+        vim.uri_encode(item.thread.id, "rfc2396"),
+        item.note.id
+      )
+      client.api(review.ctx, route, { method = "DELETE" }, function(err)
+        review.removing = false
+        if err then
+          return notify(err, vim.log.levels.WARN)
+        end
+        if closed then
+          closed()
+        end
+        notify("Comment removed")
+        load_threads(review)
+      end)
+    end)
+  end
+  if #items == 1 then
+    return confirm(items[1])
+  end
+  choose(items, "Remove one of your GitLab comments", function(item)
+    return ("#%d · %s"):format(item.note.id, picker.clip(one_line(item.note.body), 100))
+  end, confirm)
 end
 
 local function discussions(review)
@@ -357,8 +421,8 @@ local function discussions(review)
         vim.list_extend(lines, vim.split(text(note.body), "\n", { plain = true }))
         lines[#lines + 1] = ""
       end
-      local buf, win = float(lines, "GitLab discussion · r to reply", false)
-      vim.keymap.set("n", "r", function()
+      local buf, win = float(lines, "GitLab discussion · R reply · r remove", false)
+      vim.keymap.set("n", "R", function()
         api.nvim_win_close(win, true)
         compose(
           review,
@@ -366,6 +430,13 @@ local function discussions(review)
           "/discussions/" .. vim.uri_encode(thread.id, "rfc3986") .. "/notes"
         )
       end, { buffer = buf })
+      vim.keymap.set("n", "r", function()
+        remove_comment(review, { thread }, function()
+          if api.nvim_win_is_valid(win) then
+            api.nvim_win_close(win, true)
+          end
+        end)
+      end, { buffer = buf, nowait = true })
     end)
   end
   load_threads(review, show)
@@ -417,6 +488,34 @@ local function comment(review, removed)
     return notify("This line is not a changed line in GitLab’s diff", vim.log.levels.WARN)
   end
   compose(review, "Comment on line " .. line, "/discussions", position(review, file, side, line))
+end
+
+local function remove_at_cursor(review)
+  local s = lifecycle().get_session(review.tab)
+  local panel = lifecycle().get_panel_view(review.tab)
+  local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  if panel and panel.bufnr == buf then
+    return load_threads(review, function()
+      remove_comment(review, review.threads)
+    end)
+  end
+  local selection = s and s.panel.data.current_selection
+  local file = selection and review.files[selection.path]
+  local side = s and diff_side(s, win, buf, file)
+  if not side or (s.refresh and (s.refresh.loading or s.refresh.running)) then
+    return notify("Open a changed file first", vim.log.levels.WARN)
+  end
+  local line = api.nvim_win_get_cursor(win)[1]
+  load_threads(review, function()
+    local threads = vim.tbl_filter(function(thread)
+      local first = thread_notes(thread)[1]
+      local pos = first and first.position
+      return client.same_refs(review.refs, pos)
+        and pos[side .. "_path"] == file[side .. "_path"]
+        and pos[side .. "_line"] == line
+    end, review.threads)
+    remove_comment(review, threads)
+  end)
 end
 
 function M.approve(review)
@@ -478,11 +577,17 @@ local function bind(review)
   end
   local actions = {
     ["<Esc>"] = { back, "Back to the changed files or merge requests" },
-    ["gC"] = {
+    ["C"] = {
       function()
         comment(review, true)
       end,
       "Comment on a removed line (picker)",
+    },
+    ["r"] = {
+      function()
+        remove_at_cursor(review)
+      end,
+      "Remove one of your comments",
     },
     ["gD"] = {
       function()
@@ -503,25 +608,42 @@ local function bind(review)
       "Refresh this merge request",
     },
   }
+  local comment_action = {
+    function()
+      comment(review, false)
+    end,
+    "Comment on the changed line",
+  }
+  local help = {
+    function()
+      shortcut_help(actions, comment_action)
+    end,
+    "Show merge request shortcuts",
+  }
   s.back = { key = { "<Esc>" }, fn = back, desc = actions["<Esc>"][2] }
   local function apply()
     local current = life.get_session(tab)
     if reviews[tab] == review and current then
-      for key, action in pairs(actions) do
-        life.set_tab_keymap(tab, "n", key, action[1], { desc = action[2] })
-      end
       local panel = life.get_panel_view(tab)
-      local function map(buf, key, fn, desc)
+      local resolve = require("codediff.keymap.resolve")
+      local normalize = require("codediff.keymap.normalize")
+      local explorer = resolve.keymaps_for("explorer")
+      local view = resolve.keymaps_for("view")
+      local function map(buf, key, action)
         if buf and api.nvim_buf_is_valid(buf) then
-          life.set_buf_keymap(tab, buf, "n", key, fn, { silent = true, desc = desc })
+          life.set_buf_keymap(
+            tab,
+            buf,
+            "n",
+            key,
+            action[1],
+            { silent = true, nowait = true, desc = action[2] },
+            { priority = 10 }
+          )
         end
       end
       if panel then
-        local resolve = require("codediff.keymap.resolve")
-        local normalize = require("codediff.keymap.normalize")
         -- The files pane represents a server snapshot, not a working-tree repository.
-        local explorer = resolve.keymaps_for("explorer")
-        local view = resolve.keymaps_for("view")
         local function remove(keys, names)
           for _, name in ipairs(names) do
             for _, key in ipairs(normalize.key_list(keys[name])) do
@@ -557,24 +679,23 @@ local function bind(review)
           view,
           { "diff_get", "diff_put", "toggle_stage", "toggle_staged_view", "copy_reference" }
         )
-        for _, key in ipairs(normalize.key_list(view.show_help)) do
-          map(panel.bufnr, key, function()
-            shortcut_help(review, panel)
-          end, "Show merge request shortcuts")
-        end
-        map(panel.bufnr, "?", function()
-          shortcut_help(review, panel)
-        end, "Show merge request shortcuts")
-        if explorer.refresh then
-          for _, key in ipairs(normalize.key_list(explorer.refresh)) do
-            map(panel.bufnr, key, actions.gR[1], actions.gR[2])
-          end
+        for _, key in ipairs(normalize.key_list(explorer.refresh)) do
+          map(panel.bufnr, key, actions.gR)
         end
       end
+      for _, buf in pairs({ current.original_bufnr, current.modified_bufnr, panel and panel.bufnr }) do
+        for key, action in pairs(actions) do
+          map(buf, key, action)
+        end
+        for _, key in ipairs(normalize.key_list(view.show_help)) do
+          map(buf, key, help)
+        end
+        map(buf, "?", help)
+      end
       for _, buf in pairs({ current.original_bufnr, current.modified_bufnr }) do
-        map(buf, "gc", function()
-          comment(review, false)
-        end, "Comment on the changed line")
+        if not panel or buf ~= panel.bufnr then
+          map(buf, "c", comment_action)
+        end
       end
       header(review)
       draw_comments(review)
@@ -665,6 +786,7 @@ local function show_review(ctx, origin, mr, diffs, replacement)
   load_threads(review)
   client.api(ctx, "user", { user = true }, function(err, user)
     if not err and reviews[tab] == review then
+      review.user_id = user.id
       client.api(ctx, review.endpoint .. "/approvals", nil, function(approval_err, approvals)
         if not approval_err and reviews[tab] == review then
           review.approved = vim.iter(approvals.approved_by or {}):any(function(entry)
