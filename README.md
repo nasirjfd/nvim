@@ -22,7 +22,8 @@ brew install fribidi   # Right-to-left text (Persian, Arabic, Hebrew) drawn in v
 ### GitLab merge request review
 
 Press `m` on a repository or file in Source Control to list that repository's open
-merge requests. Select one with Enter. Sign in through the browser if prompted;
+merge requests. Select one with Enter. If prompted, **Sign in** opens your browser
+over HTTPS and reloads the MR list when you authorize. It does not open a setup wizard;
 on self-managed hosts, your organization may need to provide a public OAuth
 application ID for `glab`.
 

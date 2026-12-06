@@ -1,5 +1,6 @@
 -- Host-scoped GitLab calls. glab owns OAuth and the credentials; never read the token here.
 local M = {}
+local signing_in = {}
 
 function M.available()
   return vim.fn.executable("glab") == 1
@@ -76,34 +77,56 @@ function M.pages(ctx, endpoint, done)
 end
 
 function M.login(ctx, done)
-  vim.cmd("botright 12new")
-  local win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
-  vim.bo[buf].bufhidden = "wipe"
-  local job = vim.fn.jobstart({ "glab", "auth", "login", "--hostname", ctx.host, "--web" }, {
-    cwd = ctx.root,
-    term = true,
-    on_exit = function(_, code)
-      vim.schedule(function()
-        if code ~= 0 then
-          vim.notify(
-            "GitLab sign-in did not finish. See the terminal for details.",
-            vim.log.levels.WARN
-          )
-          return
-        end
-        if vim.api.nvim_win_is_valid(win) then
-          vim.api.nvim_win_close(win, true)
-        end
-        done()
-      end)
-    end,
-  })
-  if job > 0 then
-    vim.cmd.startinsert()
-  else
-    vim.api.nvim_win_close(win, true)
-    vim.notify("Could not start glab sign-in", vim.log.levels.ERROR)
+  local host = ctx.host
+  local opts = { title = "GitLab Review" }
+  if signing_in[host] then
+    vim.notify("Finish signing in to " .. host .. " in your browser.", vim.log.levels.INFO, opts)
+    return
   end
+  signing_in[host] = true
+  vim.notify("Opening " .. host .. " in your browser to sign in…", vim.log.levels.INFO, opts)
+  -- No TTY: glab's --web mode goes straight through OAuth, not its setup wizard.
+  -- This only sets glab's defaults. Do not change remotes or install a Git credential helper.
+  run({
+    "glab",
+    "auth",
+    "login",
+    "--hostname",
+    host,
+    "--api-host",
+    host,
+    "--api-protocol",
+    "https",
+    "--git-protocol",
+    "https",
+    "--web",
+  }, {
+    cwd = ctx.root,
+    text = true,
+    timeout = 300000,
+    env = { GITLAB_HOST = host },
+  }, function(result)
+    signing_in[host] = nil
+    if result.code == 0 then
+      vim.notify("Signed in to " .. host, vim.log.levels.INFO, opts)
+      return done()
+    end
+    local stderr = result.stderr or ""
+    local message
+    if stderr:find("client_id", 1, true) or stderr:find("OAuth client ID", 1, true) then
+      message = "Browser sign-in needs a valid public glab Application ID for "
+        .. host
+        .. ". Ask your GitLab admin, then run:\n"
+        .. "glab config set client_id <APPLICATION_ID> -g --host "
+        .. host
+    elseif result.code == 124 then
+      message = "GitLab browser sign-in timed out. Press m and try again."
+    else
+      -- glab may print an OAuth URL or other authentication details; do not echo its output.
+      message = "GitLab browser sign-in did not finish. Check the browser or try again."
+    end
+    vim.notify(message, vim.log.levels.WARN, opts)
+  end)
 end
 
 function M.valid_refs(refs)

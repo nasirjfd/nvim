@@ -1,6 +1,60 @@
 local lib = require("lib")
 local h = require("support")
 
+lib.test("GitLab sign-in launches noninteractive HTTPS OAuth and resumes after approval", function()
+  local dir = h.tmpdir()
+  local screen = h.nvim(dir)
+  local command = screen:exec([[
+    local client = require('core.gitlab-client')
+    local ctx = { host = 'gitlab.invalid', root = vim.fn.getcwd() }
+    _G.events = { launches = 0, done = 0, notices = {} }
+    vim.notify = function(msg) table.insert(_G.events.notices, msg) end
+    vim.system = function(args, opts, cb)
+      _G.events.launches = _G.events.launches + 1
+      _G.complete = cb
+      _G.command = { args = args, opts = opts }
+      return {}
+    end
+    _G.login = function()
+      client.login(ctx, function() _G.events.done = _G.events.done + 1 end)
+    end
+    local windows = #vim.api.nvim_list_wins()
+    _G.login()
+    _G.login()
+    return { _G.command.args, _G.command.opts, _G.events.launches, #vim.api.nvim_list_wins() - windows }
+  ]])
+  lib.eq({
+    "glab",
+    "auth",
+    "login",
+    "--hostname",
+    "gitlab.invalid",
+    "--api-host",
+    "gitlab.invalid",
+    "--api-protocol",
+    "https",
+    "--git-protocol",
+    "https",
+    "--web",
+  }, command[1])
+  lib.eq("gitlab.invalid", command[2].env.GITLAB_HOST)
+  lib.eq(nil, command[2].stdin)
+  lib.eq({ 1, 0 }, { command[3], command[4] }, "one OAuth process, no terminal split")
+  screen:exec("_G.complete({ code = 1, stderr = \"set 'client_id' first; private-details\" })")
+  h.wait(screen, function()
+    return screen:exec("return _G.events.notices[3] ~= nil")
+  end, "sign-in error was not shown")
+  local message = screen:exec("return _G.events.notices[3]")
+  lib.ok(message:find("<APPLICATION_ID>", 1, true) ~= nil)
+  lib.ok(not message:find("private-details", 1, true))
+  lib.eq(0, screen:exec("return _G.events.done"))
+  screen:exec("_G.login(); _G.complete({ code = 0 })")
+  h.wait(screen, function()
+    return screen:exec("return _G.events.done == 1")
+  end, "the picker did not resume after browser sign-in")
+  screen:close()
+end)
+
 lib.test("GitLab MR review parses GitLab hunk coordinates, including empty changes", function()
   local screen = h.nvim(h.tmpdir())
   local result = screen:exec([=[
