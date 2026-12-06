@@ -878,9 +878,7 @@ local function bind(review)
       require("codediff.ui.view.actions.panes").focus_explorer({ tabpage = tab })
     elseif life.close(tab) and api.nvim_win_is_valid(review.origin) then
       api.nvim_set_current_win(review.origin)
-      if not review.from_graph then
-        M.pick(review.ctx, review.origin)
-      end
+      M.pick(review.ctx, review.origin, review.picker)
     end
   end
   local actions = {
@@ -921,7 +919,7 @@ local function bind(review)
           review.ctx,
           review.origin,
           review.mr,
-          { replacement = tab, from_graph = review.from_graph }
+          { replacement = tab, picker = review.picker }
         )
       end,
       "Refresh this merge request",
@@ -1105,7 +1103,7 @@ local function show_review(ctx, origin, mr, diffs, opts)
   local review = {
     ctx = ctx,
     origin = origin,
-    from_graph = opts.from_graph,
+    picker = opts.picker,
     mr = mr,
     refs = refs,
     endpoint = endpoint(mr.iid),
@@ -1145,17 +1143,11 @@ function M.open_mr(ctx, origin, item, opts)
       and (not opts.current or opts.current())
   end
   local path = endpoint(item.iid)
-  client.api(ctx, path, nil, function(err, mr, status)
+  client.api(ctx, path, nil, function(err, mr)
     if not current() then
       return loaded()
     elseif err then
       loaded()
-      if opts.from_graph and status == "401" then
-        return notify(
-          "Sign in to GitLab with m in Source Control, then retry gm",
-          vim.log.levels.WARN
-        )
-      end
       return notify(err, vim.log.levels.WARN)
     elseif not client.valid_refs(mr.diff_refs) then
       loaded()
@@ -1272,7 +1264,7 @@ function M.from_graph()
   if not client.available() then
     return notify("Install the GitLab CLI: brew install glab", vim.log.levels.WARN)
   end
-  local loaded = loading(("Looking up merge request for %s…"):format(hash:sub(1, 8)))
+  local loaded = loading(("Finding the merge request branch for %s…"):format(hash:sub(1, 8)))
   local function current()
     if
       graph_ui.get() ~= graph
@@ -1290,10 +1282,23 @@ function M.from_graph()
     loaded()
     return notify(err, vim.log.levels.WARN)
   end
-  local function open(item)
-    if current() then
-      local project = vim.tbl_extend("force", ctx, { project = item.project })
-      M.open_mr(project, origin, item, { from_graph = true, current = current })
+  local function pick_branch(project, branch)
+    loaded()
+    if not current() then
+      return
+    elseif type(branch) ~= "string" or branch == "" then
+      return notify(
+        "Could not identify a branch for commit " .. hash:sub(1, 8),
+        vim.log.levels.WARN
+      )
+    end
+    M.pick(project, origin, { source_branch = branch, current = current })
+  end
+  local function graph_branch()
+    for row, entry in ipairs(graph.commits) do
+      if entry.hash == hash then
+        return require("codediff.ui.graph.format").branch_names(graph.commits)[row]
+      end
     end
   end
   local function lookup(message)
@@ -1301,50 +1306,35 @@ function M.from_graph()
       return loaded()
     end
     local item = message_mr(ctx, message)
-    if item then
-      loaded()
-      return open(item)
+    if not item then
+      return pick_branch(ctx, graph_branch())
     end
-    client.pages(
-      ctx,
-      "repository/commits/" .. hash .. "/merge_requests",
-      function(api_err, items, status)
+    -- A merge commit is displayed on the target branch. Read the linked MR's
+    -- source branch instead, even if that branch has since been deleted.
+    local project = vim.tbl_extend("force", ctx, { project = item.project })
+    client.api(project, endpoint(item.iid), nil, function(api_err, mr, status)
+      if not current() then
+        return loaded()
+      elseif status == "401" then
         loaded()
-        if not current() then
-          return
-        elseif api_err then
-          return notify(
-            status == "401" and "Sign in to GitLab with m in Source Control, then retry gm"
-              or api_err,
-            vim.log.levels.WARN
-          )
-        end
-        local matches, seen = {}, {}
-        for _, mr in ipairs(items) do
-          local ref = referenced_mr(ctx, text(mr.web_url))
-          if not ref and not mr.web_url and type(mr.iid) == "number" then
-            ref = referenced_mr(ctx, ("!%d"):format(mr.iid))
+        return choose(
+          { "Sign in to " .. ctx.host .. " with a token" },
+          api_err .. " · " .. project.project,
+          tostring,
+          function()
+            client.login(project, function()
+              if current() then
+                M.from_graph()
+              end
+            end)
           end
-          if ref then
-            local key = ref.project .. "!" .. ref.iid
-            if not seen[key] then
-              seen[key] = true
-              ref.label = key .. " · " .. one_line(mr.title)
-              matches[#matches + 1] = ref
-            end
-          end
-        end
-        if #matches == 0 then
-          notify("GitLab has no merge request for commit " .. hash:sub(1, 8))
-        elseif #matches == 1 then
-          open(matches[1])
-        else
-          choose(matches, "Merge requests for " .. hash:sub(1, 8), function(match)
-            return match.label
-          end, open)
-        end
+        )
+      elseif api_err then
+        loaded()
+        return notify(api_err, vim.log.levels.WARN)
       end
-    )
+      pick_branch(project, mr.source_branch)
+    end)
   end
   local cached = graph.details_cache and graph.details_cache[hash]
   if cached and type(cached.message) == "string" then
@@ -1354,13 +1344,14 @@ function M.from_graph()
     { "git", "show", "-s", "--format=%B", "--no-show-signature", hash, "--" },
     { cwd = root, text = true, timeout = 10000 },
     vim.schedule_wrap(function(result)
-      -- A missing local message does not prevent GitLab from resolving the commit.
+      -- Without a local message, use the branch shown in the graph.
       lookup(result.code == 0 and text(result.stdout) or "")
     end)
   )
 end
 
-function M.pick(ctx, origin)
+function M.pick(ctx, origin, opts)
+  opts = opts or {}
   if not ctx then
     origin = api.nvim_get_current_win()
     local root = require("core.git-merge-requests").selected_root()
@@ -1376,68 +1367,85 @@ function M.pick(ctx, origin)
   if not client.available() then
     return notify("Install the GitLab CLI: brew install glab", vim.log.levels.WARN)
   end
+  local branch = opts.source_branch
+  local route = "merge_requests?state=opened&order_by=updated_at&sort=desc"
+  if branch then
+    route = route .. "&source_branch=" .. vim.uri_encode(branch, "rfc2396")
+  end
   local loaded = loading("Loading merge requests…")
-  client.pages(
-    ctx,
-    "merge_requests?state=opened&order_by=updated_at&sort=desc",
-    function(err, items, status)
-      loaded()
-      if not api.nvim_win_is_valid(origin) or api.nvim_get_current_win() ~= origin then
-        return
-      end
-      if err then
-        local signin = "Sign in to " .. ctx.host .. " with a token"
-        local actions = { "Retry", "Open project in browser", signin }
-        local reason = err
-        if status == "401" then
-          actions = { signin, "Retry" }
-        elseif status == "403" then
-          reason = "Access denied; check project permissions and api scope (HTTP 403)"
-        elseif status == "404" then
-          reason = "Check selected repository path or project access (HTTP 404)"
-        end
-        return choose(
-          actions,
-          reason .. " · " .. ctx.host .. "/" .. ctx.project,
-          tostring,
-          function(action)
-            if action == "Retry" then
-              M.pick(ctx, origin)
-            elseif action == "Open project in browser" then
-              local _, open_err =
-                vim.ui.open("https://" .. ctx.host .. "/" .. vim.uri_encode(ctx.project, "rfc3986"))
-              if open_err then
-                notify("Could not open the project's browser page", vim.log.levels.WARN)
-              end
-            else
-              client.login(ctx, function()
-                M.pick(ctx, origin)
-              end)
-            end
-          end
-        )
-      end
-      if #items == 0 then
-        return notify("No open merge requests in " .. ctx.project)
-      end
-      local function fields(mr)
-        return {
-          "!" .. mr.iid,
-          (mr.draft and "[Draft] " or "") .. one_line(mr.title),
-          author(mr.author),
-          one_line(mr.source_branch) .. " → " .. one_line(mr.target_branch),
-          picker.age(mr.created_at or mr.updated_at),
-        }
-      end
-      choose(items, "Open merge requests · " .. ctx.project, function(mr)
-        return table.concat(fields(mr), "   ")
-      end, function(mr)
-        if api.nvim_win_is_valid(origin) then
-          M.open_mr(ctx, origin, mr)
-        end
-      end, picker.options(#items, fields))
+  client.pages(ctx, route, function(err, items, status)
+    loaded()
+    if
+      not api.nvim_win_is_valid(origin)
+      or api.nvim_get_current_win() ~= origin
+      or (opts.current and not opts.current())
+    then
+      return
     end
-  )
+    if err then
+      local signin = "Sign in to " .. ctx.host .. " with a token"
+      local actions = { "Retry", "Open project in browser", signin }
+      local reason = err
+      if status == "401" then
+        actions = { signin, "Retry" }
+      elseif status == "403" then
+        reason = "Access denied; check project permissions and api scope (HTTP 403)"
+      elseif status == "404" then
+        reason = "Check selected repository path or project access (HTTP 404)"
+      end
+      return choose(
+        actions,
+        reason .. " · " .. ctx.host .. "/" .. ctx.project,
+        tostring,
+        function(action)
+          if action == "Retry" then
+            M.pick(ctx, origin, opts)
+          elseif action == "Open project in browser" then
+            local _, open_err =
+              vim.ui.open("https://" .. ctx.host .. "/" .. vim.uri_encode(ctx.project, "rfc3986"))
+            if open_err then
+              notify("Could not open the project's browser page", vim.log.levels.WARN)
+            end
+          else
+            client.login(ctx, function()
+              M.pick(ctx, origin, opts)
+            end)
+          end
+        end
+      )
+    end
+    if branch then
+      items = vim.tbl_filter(function(mr)
+        return mr.source_branch == branch
+      end, items)
+    end
+    if #items == 0 then
+      return notify(
+        "No open merge requests in "
+          .. ctx.project
+          .. (branch and " for " .. one_line(branch) or "")
+      )
+    end
+    local function fields(mr)
+      return {
+        "!" .. mr.iid,
+        (mr.draft and "[Draft] " or "") .. one_line(mr.title),
+        author(mr.author),
+        one_line(mr.source_branch) .. " → " .. one_line(mr.target_branch),
+        picker.age(mr.created_at or mr.updated_at),
+      }
+    end
+    local title = "Open merge requests · "
+      .. ctx.project
+      .. (branch and " · " .. one_line(branch) or "")
+    choose(items, title, function(mr)
+      return table.concat(fields(mr), "   ")
+    end, function(mr)
+      if api.nvim_win_is_valid(origin) then
+        M.open_mr(ctx, origin, mr, { current = opts.current, picker = opts })
+      end
+    end, picker.options(#items, fields))
+  end)
 end
 
 return M

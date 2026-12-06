@@ -347,7 +347,7 @@ return {
             require("core.gitlab-review").from_graph()
           end, {
             buffer = args.buf,
-            desc = "Open the selected commit's GitLab merge request",
+            desc = "List open GitLab merge requests for the selected branch",
             silent = true,
             nowait = true,
           })

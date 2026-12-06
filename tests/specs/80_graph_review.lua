@@ -77,13 +77,15 @@ lib.test("gr opens the review file list and Esc returns to the selected commit",
 end)
 
 lib.test(
-  "Git Graph gm opens the commit's GitLab MR with loading and returns to the same row",
+  "Git Graph gm shows the branch-filtered GitLab picker before opening the selected MR",
   function()
     local dir = h.repo({ ["a.txt"] = { "base" } })
     local base = vim.trim(h.git(dir, "rev-parse", "HEAD"))
+    h.git(dir, "checkout", "-qb", "feature/plain")
     h.write(dir .. "/a.txt", { "feature" })
     h.git(dir, "commit", "-qam", "Plain feature commit")
     local plain = vim.trim(h.git(dir, "rev-parse", "HEAD"))
+    h.git(dir, "checkout", "-q", "main")
     h.write(dir .. "/a.txt", { "merged feature" })
     h.git(dir, "commit", "-qam", "Merged feature", "-m", "See merge request team/project!42")
     local head = vim.trim(h.git(dir, "rev-parse", "HEAD"))
@@ -94,7 +96,8 @@ lib.test(
     local base, head, plain = ...
     local client = require('core.gitlab-client')
     client.available = function() return true end
-    _G.lookups, _G.loading, _G.hidden = {}, {}, {}
+    _G.filters, _G.loading, _G.hidden = {}, {}, {}
+    _G.diff_requests = 0
     Snacks.notifier.notify = function(msg, _, opts)
       if opts and opts.timeout == false then
         table.insert(_G.loading, msg)
@@ -106,14 +109,11 @@ lib.test(
       assert(ctx.host == 'gitlab.invalid' and ctx.project == 'team/project')
       local iid = tonumber(path:match('^merge_requests/(%d+)$'))
       if iid then
-        local mr = { iid = iid, state = 'merged', source_branch = 'feature', target_branch = 'main',
+        local branch = iid == 9 and 'feature/plain' or 'topic/review'
+        done(nil, { iid = iid, state = iid == 42 and 'merged' or 'opened',
+          source_branch = branch, target_branch = 'main',
           diff_refs = { base_sha = base, start_sha = base, head_sha = head } }
-        if _G.hold_open then
-          _G.hold_open = nil
-          _G.release_open = function() done(nil, mr) end
-        else
-          done(nil, mr)
-        end
+        )
       elseif path == 'user' then
         done(nil, { id = 12 })
       else
@@ -122,11 +122,25 @@ lib.test(
       end
     end
     client.pages = function(_, path, done)
-      if path:match('^repository/commits/') then
-        _G.lookups[#_G.lookups + 1] = path
-        assert(path == 'repository/commits/' .. plain .. '/merge_requests')
-        done(nil, { { iid = 9, web_url = 'https://gitlab.invalid/team/project/-/merge_requests/9' } })
+      if path:match('^merge_requests%?') then
+        local encoded = path:match('^merge_requests%?state=opened&order_by=updated_at&sort=desc&source_branch=(.+)$')
+        assert(encoded == 'topic%2freview' or encoded == 'feature%2fplain', path)
+        table.insert(_G.filters, encoded)
+        local branch = encoded == 'topic%2freview' and 'topic/review' or 'feature/plain'
+        local function send()
+          done(nil, {
+            { iid = 999, title = 'Unrelated request', source_branch = 'elsewhere', target_branch = 'main' },
+            { iid = branch == 'topic/review' and 43 or 9, title = 'Expected request',
+              source_branch = branch, target_branch = 'main', author = { name = 'Ada' } },
+          })
+        end
+        if _G.hold_list then
+          _G.hold_list, _G.release_list = nil, send
+        else
+          send()
+        end
       elseif path:match('/diffs$') then
+        _G.diff_requests = _G.diff_requests + 1
         done(nil, { { old_path = 'a.txt', new_path = 'a.txt', diff = '@@ -1 +1 @@\n-base\n+merged feature\n' } })
       else
         assert(path:match('/discussions$'), path)
@@ -137,7 +151,11 @@ lib.test(
   ]],
       { base, head, plain }
     )
-    for _, case in ipairs({ { hash = head, iid = 42 }, { hash = plain, iid = 9 } }) do
+    local function picker_visible()
+      return screen:exec("return #Snacks.picker.get({ source = 'select' }) == 1")
+        and h.find_on_screen(screen, "Expected request") ~= nil
+    end
+    for i, case in ipairs({ { hash = head, iid = 43 }, { hash = plain, iid = 9 } }) do
       h.wait(screen, function()
         return screen:exec(
           [[
@@ -148,7 +166,7 @@ lib.test(
           if commit.hash == hash then
             vim.api.nvim_set_current_win(graph.winid)
             vim.api.nvim_win_set_cursor(graph.winid, { row, 0 })
-            _G.hold_open, _G.release_open = true, nil
+            _G.hold_list, _G.release_list = true, nil
             return true
           end
         end
@@ -161,14 +179,17 @@ lib.test(
       h.wait(screen, function()
         return screen:exec(
           [[
-        local iid = ...
-        return _G.release_open ~= nil and not _G.hidden[#_G.loading]
-          and _G.loading[#_G.loading] == ('Loading merge request !%d…'):format(iid)
+        return _G.release_list ~= nil and not _G.hidden[#_G.loading]
+          and _G.loading[#_G.loading] == 'Loading merge requests…'
       ]],
-          { case.iid }
+          {}
         )
-      end, "gm did not show MR loading while waiting for GitLab")
-      screen:exec("_G.release_open()")
+      end, "gm did not show list loading while waiting for GitLab")
+      screen:exec("_G.release_list()")
+      h.wait(screen, picker_visible, "gm did not show the filtered MR picker")
+      lib.ok(not h.find_on_screen(screen, "Unrelated request"), "the picker leaked another branch")
+      lib.eq(i - 1, screen:exec("return _G.diff_requests"), "gm opened a diff before Enter")
+      screen:input("<CR>")
       h.wait(screen, function()
         return screen:exec(
           [[
@@ -182,7 +203,9 @@ lib.test(
       ]],
           { case.iid }
         )
-      end, "gm did not open the merged MR in the review pane")
+      end, "Enter did not open the selected MR in the review pane")
+      screen:input("<Esc>")
+      h.wait(screen, picker_visible, "Esc did not return to the same branch's MR picker")
       screen:input("<Esc>")
       h.wait(screen, function()
         return screen:exec(
@@ -190,7 +213,8 @@ lib.test(
         local hash = ...
         local module = require('codediff.ui.graph')
         local graph = module.get()
-        return graph and vim.api.nvim_get_current_win() == graph.winid
+        return graph and #Snacks.picker.get({ source = 'select' }) == 0
+          and vim.api.nvim_get_current_win() == graph.winid
           and module.commit_at(graph, vim.api.nvim_win_get_cursor(graph.winid)[1]).hash == hash
       ]],
           { case.hash }
@@ -198,8 +222,8 @@ lib.test(
       end, "Esc did not return to the commit that opened the MR")
     end
     lib.eq(
-      { "repository/commits/" .. plain .. "/merge_requests" },
-      screen:exec("return _G.lookups")
+      { "topic%2freview", "topic%2freview", "feature%2fplain", "feature%2fplain" },
+      screen:exec("return _G.filters")
     )
     lib.eq("main", vim.trim(h.git(dir, "branch", "--show-current")))
     screen:close()
