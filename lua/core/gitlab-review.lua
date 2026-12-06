@@ -476,6 +476,7 @@ local function show_review(ctx, origin, mr, diffs, replacement)
     panel = {
       name = "explorer",
       data = {
+        snapshot = true,
         status_result = { unstaged = changed, staged = {}, conflicts = {} },
         source_revisions = { original = refs.base_sha, modified = refs.head_sha },
       },
