@@ -105,8 +105,8 @@ local function header(review)
     one_line(mr.target_branch)
   )
   local width = api.nvim_win_get_width(panel.winid)
-  local button = review.approved and "Approved" or "Approve"
-  local room = math.max(6, width - #button - 5)
+  local button = review.approval_pending or (review.approved and "Approved" or "Approve")
+  local room = math.max(6, width - vim.fn.strdisplaywidth(button) - 5)
   while vim.fn.strdisplaywidth(title) > room do
     title = vim.fn.strcharpart(title, 0, vim.fn.strchars(title) - 1)
   end
@@ -786,48 +786,62 @@ local function remove_at_cursor(review)
 end
 
 function M.approve(review)
-  if not review or not active(review) or review.approving or review.approved then
+  if not review or not active(review) or review.approval_pending then
     return
   end
   if review.approval_window and api.nvim_win_is_valid(review.approval_window) then
     api.nvim_set_current_win(review.approval_window)
     return
   end
+  local revoke = review.approved == true
   local win = require("codediff.ui.graph.confirm").ask({
-    title = "Approve GitLab merge request",
+    title = revoke and "Revoke GitLab approval" or "Approve GitLab merge request",
     lines = {
-      ("Approve GitLab MR !%d at %s?"):format(review.mr.iid, review.refs.head_sha:sub(1, 8)),
+      revoke and ("Revoke your approval of GitLab MR !%d?"):format(review.mr.iid)
+        or ("Approve GitLab MR !%d at %s?"):format(review.mr.iid, review.refs.head_sha:sub(1, 8)),
     },
-    yes = "Approve",
+    yes = revoke and "Revoke approval" or "Approve",
     no = "Cancel",
   }, function()
-    if not active(review) or review.approving or review.approved then
+    if not active(review) or review.approval_pending then
       return
     end
-    review.approving = true
+    if (review.approved == true) ~= revoke then
+      return notify("Approval status changed. Press gA to try again.", vim.log.levels.WARN)
+    end
+    review.approval_pending = revoke and "Revoking…" or "Approving…"
+    local loaded = loading(revoke and "Revoking approval…" or "Approving merge request…")
+    header(review)
+    local function finish()
+      loaded()
+      review.approval_pending = nil
+      header(review)
+    end
     latest(review, function()
       client.api(
         review.ctx,
-        review.endpoint .. "/approve",
-        { body = { sha = review.refs.head_sha } },
+        review.endpoint .. (revoke and "/unapprove" or "/approve"),
+        revoke and { method = "POST" } or { body = { sha = review.refs.head_sha } },
         function(err)
-          review.approving = false
+          if not err then
+            review.approved = not revoke
+            review.approval_changed = true
+          end
+          finish()
           if err then
             notify(err, vim.log.levels.WARN)
           else
-            review.approved = true
-            header(review)
-            notify("Merge request approved")
+            notify(revoke and "Approval revoked" or "Merge request approved")
           end
         end
       )
-    end, function()
-      review.approving = false
-    end)
+    end, finish)
   end)
   if win then
     review.approval_window = win
-    vim.wo[win].winhighlight = "FloatBorder:DiagnosticOk,FloatTitle:DiagnosticOk"
+    vim.wo[win].winhighlight = revoke
+        and "FloatBorder:DiagnosticWarn,FloatTitle:DiagnosticWarn,DiagnosticOk:DiagnosticWarn"
+      or "FloatBorder:DiagnosticOk,FloatTitle:DiagnosticOk"
   end
 end
 
@@ -877,7 +891,7 @@ local function bind(review)
       function()
         M.approve(review)
       end,
-      "Approve this merge request",
+      "Approve or revoke approval for this merge request",
     },
     ["gr"] = {
       function()
@@ -1085,7 +1099,7 @@ local function show_review(ctx, origin, mr, diffs, replacement)
     if not err and reviews[tab] == review then
       review.user_id = user.id
       client.api(ctx, review.endpoint .. "/approvals", nil, function(approval_err, approvals)
-        if not approval_err and reviews[tab] == review then
+        if not approval_err and reviews[tab] == review and not review.approval_changed then
           review.approved = vim.iter(approvals.approved_by or {}):any(function(entry)
             return entry.user and entry.user.id == user.id
           end)

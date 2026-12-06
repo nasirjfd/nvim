@@ -42,6 +42,8 @@ function M.api(ctx, endpoint, options, done)
       args,
       { "--method", options.method == "PUT" and "PUT" or "POST", "--input", "-" }
     )
+  elseif options.method == "POST" then
+    vim.list_extend(args, { "--method", "POST" })
   end
   args[#args + 1] = path
   run(args, {
@@ -56,7 +58,10 @@ function M.api(ctx, endpoint, options, done)
       local detail = status and ("HTTP " .. status) or ("exit " .. result.code)
       return done("GitLab request failed (" .. detail .. ")", nil, status)
     end
-    if options.method == "DELETE" and vim.trim(result.stdout or "") == "" then
+    if
+      (options.method == "DELETE" or (options.method == "POST" and not options.body))
+      and vim.trim(result.stdout or "") == ""
+    then
       return done(nil, {})
     end
     local ok, data = pcall(vim.json.decode, result.stdout or "")

@@ -393,6 +393,34 @@ lib.test("GitLab comment edits send a PUT body to the exact note", function()
   screen:close()
 end)
 
+lib.test("GitLab approval revocation uses a bodyless POST", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.system = function(args, opts, cb)
+      _G.unapprove = { args = args, has_input = opts.stdin ~= nil }
+      cb({ code = 0, stdout = "" })
+    end
+    require('core.gitlab-client').api({ host = 'gitlab.invalid', project = 'team/project' },
+      'merge_requests/42/unapprove', { method = 'POST' }, function(err) _G.revoked = err or true end)
+  ]])
+  h.wait(screen, function()
+    return screen:exec("return _G.revoked == true")
+  end, "a successful revocation with no response body did not finish")
+  lib.eq({
+    args = {
+      "glab",
+      "api",
+      "--hostname",
+      "gitlab.invalid",
+      "--method",
+      "POST",
+      "projects/team%2fproject/merge_requests/42/unapprove",
+    },
+    has_input = false,
+  }, screen:exec("return _G.unapprove"))
+  screen:close()
+end)
+
 for _, code in ipairs({ "401", "403", "404", "500", "network" }) do
   local status = code
   lib.test("GitLab MR picker distinguishes authentication from " .. status .. " errors", function()
@@ -556,12 +584,12 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
         else
           done(nil, {})
         end
-      elseif opts and opts.body then
-        table.insert(_G.sent, { path = path, body = opts.body })
+      elseif opts and (opts.body or opts.method == 'POST') then
+        table.insert(_G.sent, { path = path, body = opts.body, method = opts.method })
         if _G.hold_post then
-          _G.release_post = function()
+          _G.release_post = function(err)
             _G.hold_post = nil
-            done(nil, {})
+            done(err, {})
           end
         else
           done(nil, {})
@@ -669,7 +697,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   h.wait(screen, function()
     return screen:exec([[
       local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
-      return lines:find('Approve this merge request', 1, true)
+      return lines:find('Approve or revoke approval for this merge request', 1, true)
         and lines:find('Open this merge request in the browser', 1, true)
         and lines:find('Refresh this merge request', 1, true)
         and lines:find('Comment on the changed line', 1, true)
@@ -933,6 +961,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
         ]])
     end, "approval did not open a centered green confirmation")
   end
+  local prior_progress = screen:exec("return #_G.progress")
   screen:input("gA")
   approval_popup()
   screen:input("n")
@@ -940,6 +969,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     return screen:exec("return vim.api.nvim_win_get_config(0).relative == ''")
   end, "cancel did not close approval confirmation")
   lib.eq(3, screen:exec("return #_G.sent"), "cancel must not approve the merge request")
+  lib.eq(prior_progress, screen:exec("return #_G.progress"), "cancel must not start loading")
   screen:exec([[
     _G.mr.diff_refs = vim.tbl_extend('force', _G.refs, { head_sha = string.rep('a', 40) })
     _G.notes = {}
@@ -952,13 +982,48 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     return screen:exec("return _G.notes[1] and _G.notes[1]:find('MR diff changed', 1, true) ~= nil")
   end, "approval did not detect a new MR revision")
   lib.eq(3, screen:exec("return #_G.sent"))
-  screen:exec("_G.mr.diff_refs = _G.refs; _G.GitLabReviewApprove()")
+  lib.ok(screen:exec("return _G.hidden[#_G.progress]"), "a stale diff must clear approval loading")
+  screen:exec("_G.mr.diff_refs = _G.refs; _G.hold_post = true; _G.GitLabReviewApprove()")
   approval_popup()
   screen:input("y")
   h.wait(screen, function()
-    return screen:exec("return _G.sent[4] and _G.sent[4].path == 'merge_requests/42/approve'")
-  end, "approval did not reach the API")
+    return screen:exec([[
+      return _G.sent[4] and _G.sent[4].path == 'merge_requests/42/approve'
+        and _G.progress[#_G.progress] == 'Approving merge request…'
+        and not _G.hidden[#_G.progress]
+    ]]) and h.find_on_screen(screen, "Approving…") ~= nil
+  end, "approval did not show its pending state while waiting for GitLab")
   lib.eq({ sha = head }, screen:exec("return _G.sent[4].body"))
+  screen:exec("_G.release_post()")
+  h.wait(screen, function()
+    return screen:exec("return _G.hidden[#_G.progress]")
+      and h.find_on_screen(screen, "Approved") ~= nil
+  end, "successful approval did not clear loading and show Approved")
+  screen:input("gA")
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "[y] Revoke approval     [n] Cancel") ~= nil
+      and screen:exec(
+        "return vim.wo.winhighlight:find('FloatBorder:DiagnosticWarn', 1, true) ~= nil"
+      )
+  end, "gA on an approved MR did not offer to revoke approval")
+  screen:exec("_G.hold_post = true")
+  screen:input("y")
+  h.wait(screen, function()
+    return screen:exec([[
+      return _G.sent[5] and _G.sent[5].path == 'merge_requests/42/unapprove'
+        and _G.progress[#_G.progress] == 'Revoking approval…' and not _G.hidden[#_G.progress]
+    ]]) and h.find_on_screen(screen, "Revoking…") ~= nil
+  end, "revocation did not show loading while waiting for GitLab")
+  lib.eq({
+    path = "merge_requests/42/unapprove",
+    method = "POST",
+  }, screen:exec("return _G.sent[5]"))
+  screen:exec("_G.release_post()")
+  h.wait(screen, function()
+    return screen:exec("return _G.hidden[#_G.progress]")
+      and h.find_on_screen(screen, " Approve ") ~= nil
+      and h.find_on_screen(screen, "Approved") == nil
+  end, "successful revocation did not restore the Approve button")
   screen:exec("_G.cancel_picker = true")
   screen:input("<Esc>")
   h.wait(screen, function()
