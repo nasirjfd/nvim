@@ -835,6 +835,9 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     end
     h.wait(screen, function()
       return h.find_on_screen(screen, "Remove your comment #103 from !42?") ~= nil
+        and screen:exec(
+          "return vim.wo.winhighlight:find('FloatBorder:DiagnosticError', 1, true) ~= nil"
+        )
     end, "r did not open the selected comment's removal popup")
   end
   removal_prompt(true)
@@ -920,18 +923,38 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       "return vim.api.nvim_get_current_line() == 'member()' and vim.bo.buftype == 'nofile'"
     )
   end, "Ctrl+O did not return to the review")
+  local function approval_popup()
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Approve GitLab MR !42") ~= nil
+        and h.find_on_screen(screen, "[y] Approve     [n] Cancel") ~= nil
+        and screen:exec([[
+          return vim.api.nvim_win_get_config(0).relative == 'editor'
+            and vim.wo.winhighlight:find('FloatBorder:DiagnosticOk', 1, true) ~= nil
+        ]])
+    end, "approval did not open a centered green confirmation")
+  end
+  screen:input("gA")
+  approval_popup()
+  screen:input("n")
+  h.wait(screen, function()
+    return screen:exec("return vim.api.nvim_win_get_config(0).relative == ''")
+  end, "cancel did not close approval confirmation")
+  lib.eq(3, screen:exec("return #_G.sent"), "cancel must not approve the merge request")
   screen:exec([[
     _G.mr.diff_refs = vim.tbl_extend('force', _G.refs, { head_sha = string.rep('a', 40) })
     _G.notes = {}
     vim.notify = function(msg) _G.notes[#_G.notes + 1] = msg end
   ]])
   screen:input("gA")
+  approval_popup()
+  screen:input("y")
   h.wait(screen, function()
     return screen:exec("return _G.notes[1] and _G.notes[1]:find('MR diff changed', 1, true) ~= nil")
   end, "approval did not detect a new MR revision")
   lib.eq(3, screen:exec("return #_G.sent"))
-  screen:exec("_G.mr.diff_refs = _G.refs")
-  screen:input("gA")
+  screen:exec("_G.mr.diff_refs = _G.refs; _G.GitLabReviewApprove()")
+  approval_popup()
+  screen:input("y")
   h.wait(screen, function()
     return screen:exec("return _G.sent[4] and _G.sent[4].path == 'merge_requests/42/approve'")
   end, "approval did not reach the API")

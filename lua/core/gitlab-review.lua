@@ -789,35 +789,46 @@ function M.approve(review)
   if not review or not active(review) or review.approving or review.approved then
     return
   end
-  if
-    vim.fn.confirm(
-      ("Approve GitLab MR !%d at %s?"):format(review.mr.iid, review.refs.head_sha:sub(1, 8)),
-      "&Approve\n&Cancel",
-      2
-    ) ~= 1
-  then
+  if review.approval_window and api.nvim_win_is_valid(review.approval_window) then
+    api.nvim_set_current_win(review.approval_window)
     return
   end
-  review.approving = true
-  latest(review, function()
-    client.api(
-      review.ctx,
-      review.endpoint .. "/approve",
-      { body = { sha = review.refs.head_sha } },
-      function(err)
-        review.approving = false
-        if err then
-          notify(err, vim.log.levels.WARN)
-        else
-          review.approved = true
-          header(review)
-          notify("Merge request approved")
+  local win = require("codediff.ui.graph.confirm").ask({
+    title = "Approve GitLab merge request",
+    lines = {
+      ("Approve GitLab MR !%d at %s?"):format(review.mr.iid, review.refs.head_sha:sub(1, 8)),
+    },
+    yes = "Approve",
+    no = "Cancel",
+  }, function()
+    if not active(review) or review.approving or review.approved then
+      return
+    end
+    review.approving = true
+    latest(review, function()
+      client.api(
+        review.ctx,
+        review.endpoint .. "/approve",
+        { body = { sha = review.refs.head_sha } },
+        function(err)
+          review.approving = false
+          if err then
+            notify(err, vim.log.levels.WARN)
+          else
+            review.approved = true
+            header(review)
+            notify("Merge request approved")
+          end
         end
-      end
-    )
-  end, function()
-    review.approving = false
+      )
+    end, function()
+      review.approving = false
+    end)
   end)
+  if win then
+    review.approval_window = win
+    vim.wo[win].winhighlight = "FloatBorder:DiagnosticOk,FloatTitle:DiagnosticOk"
+  end
 end
 
 _G.GitLabReviewApprove = function()
