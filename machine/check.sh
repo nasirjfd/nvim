@@ -50,6 +50,14 @@ typeset -A pkg=(rg ripgrep magick imagemagick gs ghostscript)
 for cmd in nvim git glab jq fd rg tree-sitter fribidi herdr stylua luacheck magick gs; do
   command -v $cmd >/dev/null && ok "$cmd" || fix "$cmd missing: brew install ${pkg[$cmd]:-$cmd}"
 done
+if command -v glab >/dev/null; then
+  glab_version=$(glab --version 2>/dev/null | sed -n 's/^glab \([0-9.]*\).*/\1/p' | head -1)
+  if [[ -n $glab_version && $(printf '%s\n%s\n' 1.135.0 "$glab_version" | sort -V | head -1) == 1.135.0 ]]; then
+    ok "glab $glab_version (>= 1.135.0, secure token sign-in)"
+  else
+    fix "glab must be >= 1.135.0 for secure token sign-in: brew upgrade glab"
+  fi
+fi
 node=$(command -v node 2>/dev/null || find "$HOME/.nvm/versions/node" -path '*/bin/node' -type f -perm -111 -print -quit 2>/dev/null)
 [[ -n $node ]] && ok "node" || fix "node missing: install an LTS release with nvm (nvm install --lts)"
 

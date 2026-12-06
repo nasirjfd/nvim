@@ -6,6 +6,12 @@ function M.available()
   return vim.fn.executable("glab") == 1
 end
 
+function M.token_login_supported()
+  local output = vim.fn.system({ "glab", "--version" })
+  local version = vim.version.parse(output:match("glab%s+([%d.]+)") or "")
+  return vim.v.shell_error == 0 and version ~= nil and vim.version.ge(version, { 1, 135, 0 })
+end
+
 local function run(args, opts, done)
   return vim.system(args, opts, vim.schedule_wrap(done))
 end
@@ -35,6 +41,7 @@ function M.api(ctx, endpoint, options, done)
     cwd = ctx.root,
     text = true,
     stdin = options.body and vim.json.encode(options.body) or nil,
+    env = options.env,
     timeout = 30000,
   }, function(result)
     if result.code ~= 0 then
@@ -84,10 +91,16 @@ function M.login(ctx, done)
       signing_in[host].ui.focus()
       return
     end
-    vim.notify("Finish signing in to " .. host .. " in your browser.", vim.log.levels.INFO, opts)
     return
   end
   local session = {}
+  local auth_env = {
+    GITLAB_HOST = host,
+    GITLAB_API_HOST = host,
+    GLAB_API_PROTOCOL = "https",
+    GLAB_USE_KEYRING = "true",
+    GLAB_DEBUG = "false",
+  }
   signing_in[host] = session
   local function cancel()
     if signing_in[host] == session then
@@ -97,96 +110,108 @@ function M.login(ctx, done)
       end
     end
   end
-  local authenticate
-  local function setup()
-    if session.ui then
-      session.ui.status("Check your public Application ID and application settings, then retry.")
-      return
-    end
-    session.ui = require("core.gitlab-auth-setup").open(host, {
-      cancel = cancel,
-      retry = function()
-        authenticate()
-      end,
-      save = function(id)
-        session.ui.status("Saving the public Application ID for " .. host .. "…", true)
-        session.process = run({ "glab", "config", "set", "client_id", id, "-g", "--host", host }, {
-          cwd = ctx.root,
-          text = true,
-          timeout = 10000,
-        }, function(result)
-          session.process = nil
-          if signing_in[host] ~= session then
-            return
-          elseif result.code ~= 0 then
-            session.ui.status("Could not save the Application ID. Press Enter to try again.")
-            return
-          end
-          authenticate()
-        end)
-      end,
-    })
-  end
-  authenticate = function()
-    if session.ui then
-      session.ui.status(
-        "Authorize in your browser. This dialog stays open until sign-in finishes.",
-        true
-      )
-    end
-    vim.notify("Opening " .. host .. " in your browser to sign in…", vim.log.levels.INFO, opts)
-    -- No TTY: glab's --web mode goes straight through OAuth, not its setup wizard.
-    -- This only sets glab's defaults. Do not change remotes or install a Git credential helper.
-    session.process = run({
-      "glab",
-      "auth",
-      "login",
-      "--hostname",
-      host,
-      "--api-host",
-      host,
-      "--api-protocol",
-      "https",
-      "--git-protocol",
-      "https",
-      "--web",
-    }, {
-      cwd = ctx.root,
-      text = true,
-      timeout = 300000,
-      env = { GITLAB_HOST = host },
-    }, function(result)
-      session.process = nil
-      if signing_in[host] ~= session then
+  session.ui = require("core.gitlab-auth-setup").open(host, {
+    cancel = cancel,
+    save = function(token)
+      if not M.token_login_supported() then
+        session.ui.status(
+          "Secure token sign-in needs glab 1.135 or newer. Run brew upgrade glab, then retry."
+        )
         return
       end
-      if result.code == 0 then
-        signing_in[host] = nil
-        if session.ui then
-          session.ui.close()
+      for _, name in ipairs({ "GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN" }) do
+        if vim.env[name] and vim.env[name] ~= "" then
+          session.ui.status(
+            "An authentication environment variable overrides glab. Remove it and restart Neovim."
+          )
+          return
         end
-        vim.notify("Signed in to " .. host, vim.log.levels.INFO, opts)
-        return done()
       end
-      local stderr = result.stderr or ""
-      local message
-      if stderr:find("client_id", 1, true) or stderr:find("OAuth client ID", 1, true) then
-        return setup()
-      elseif result.code == 124 then
-        message = "GitLab browser sign-in timed out."
-      else
-        -- glab may print an OAuth URL or other authentication details; do not echo its output.
-        message = "GitLab browser sign-in did not finish. Check the browser or try again."
-      end
-      if session.ui then
-        session.ui.status(message .. " Press r to retry or Esc to cancel.")
-      else
-        signing_in[host] = nil
-        vim.notify(message .. " Press m to try again.", vim.log.levels.WARN, opts)
-      end
-    end)
-  end
-  authenticate()
+      session.ui.status("Validating your token and signing in to " .. host .. "…", true)
+      -- stdin only: never expose the token in argv, an environment variable, a buffer,
+      -- messages, or a Git credential helper. glab owns validation and credential storage.
+      session.process = run({
+        "glab",
+        "auth",
+        "login",
+        "--hostname",
+        host,
+        "--api-host",
+        host,
+        "--api-protocol",
+        "https",
+        "--git-protocol",
+        "https",
+        "--stdin",
+        "--use-keyring",
+      }, {
+        cwd = ctx.root,
+        text = true,
+        timeout = 300000,
+        -- Unlike --use-keyring alone, this forces syncKeyring to store the secret
+        -- in the keyring or fail, even if glab's availability probe would fall back.
+        env = auth_env,
+        stdin = token .. "\n",
+      }, function(result)
+        session.process = nil
+        if signing_in[host] ~= session then
+          return
+        end
+        if result.code == 0 then
+          -- Persist secure storage even if glab's probe selected a fallback; the
+          -- environment override above ensured the secret itself never fell back.
+          session.process = run(
+            { "glab", "config", "set", "use_keyring", "true", "-g", "--host", host },
+            {
+              cwd = ctx.root,
+              text = true,
+              timeout = 10000,
+              env = { GLAB_USE_KEYRING = "true" },
+            },
+            function(storage)
+              session.process = nil
+              if signing_in[host] ~= session then
+                return
+              elseif storage.code ~= 0 then
+                session.ui.status(
+                  "Could not finish secure credential setup. Press Enter to try again."
+                )
+                return
+              end
+              -- --stdin stores credentials even when its best-effort user lookup fails.
+              session.ui.status("Token saved in the OS keyring. Verifying GitLab access…", true)
+              M.api(ctx, "user", { user = true, env = auth_env }, function(err, user)
+                if signing_in[host] ~= session then
+                  return
+                elseif err or not user.id then
+                  session.ui.status(
+                    "Token verification failed. Check the token, expiry and api scope; press Enter to try again."
+                  )
+                  return
+                end
+                signing_in[host] = nil
+                session.ui.close()
+                vim.notify("Signed in to " .. host, vim.log.levels.INFO, opts)
+                done()
+              end)
+            end
+          )
+          return
+        end
+        local message
+        if result.code == 124 then
+          message = "Token sign-in timed out. Press Enter to paste your token again."
+        else
+          -- Authentication output can contain credentials. Never echo stdout or stderr.
+          message =
+            "Sign-in failed. Check the token, expiry and api scope; press Enter to try again."
+        end
+        session.ui.status(message)
+      end)
+    end,
+  })
+  -- Open the creation page immediately; an existing token can be entered without creating one.
+  session.ui.open_browser()
 end
 
 function M.valid_refs(refs)

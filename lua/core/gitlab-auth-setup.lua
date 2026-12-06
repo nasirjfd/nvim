@@ -1,5 +1,14 @@
--- A lasting, local guide. Only the public Application ID is entered here, never a token.
+-- Keep token entry in Neovim's native secret prompt: no buffer, undo, or input history.
 local M = {}
+
+function M.input_token()
+  vim.fn.inputsave()
+  local ok, token = pcall(vim.fn.inputsecret, "GitLab personal access token: ")
+  vim.fn.inputrestore()
+  if ok then
+    return token
+  end
+end
 
 function M.open(host, actions)
   local api = vim.api
@@ -15,12 +24,12 @@ function M.open(host, actions)
     col = math.max(0, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
     border = "rounded",
-    title = " GitLab sign-in setup ",
+    title = " GitLab token sign-in ",
     title_pos = "center",
   })
   vim.wo[win].wrap = true
   local ui = { busy = false }
-  local status = "Create your own application (no administrator normally needed)."
+  local status = "Create a personal access token, or use one you already have."
   local function render()
     if not api.nvim_buf_is_valid(buf) then
       return
@@ -31,21 +40,21 @@ function M.open(host, actions)
       "",
       status,
       "",
-      "1. Press o to open your GitLab Applications page in the browser.",
-      "   Add a new application with these settings:",
-      "   Name: Neovim glab",
-      "   Redirect URI: http://localhost:7171/auth/redirect",
-      "   Confidential: OFF (uncheck it)",
-      "   Scopes: openid, profile, read_user, write_repository, api",
-      "2. Save the application and copy its Application ID (NOT its secret).",
-      "3. Return here and press Enter to paste that public ID.",
-      "   Neovim saves it for this host and continues browser authorization.",
+      "1. Press o to open GitLab's personal access token page in the browser.",
+      "   Name: Neovim MR review (prefilled)",
+      "   Scope: api (prefilled; required to comment and approve)",
+      "   Choose an expiry, then create the token and copy it once.",
+      "2. Return here and press Enter to paste it into a masked prompt.",
+      "   Press Enter again to sign in. Esc cancels the prompt.",
+      "3. glab saves it in macOS Keychain; Neovim verifies access and reloads MRs.",
       "",
-      "If application creation is disabled, your GitLab policy needs another",
-      "authentication method. No token or password belongs in this dialog.",
+      "No OAuth application, localhost callback, or terminal wizard is needed.",
+      "The api scope allows API writes; nothing is posted just by signing in.",
+      "Never paste your account password. Only enter a personal access token.",
+      "If token creation is disabled by your organization, this method cannot work.",
       "",
-      "o  Open setup page     Enter / i  Enter Application ID",
-      "y  Copy redirect URI   r  Retry sign-in     Esc / q  Cancel",
+      "o  Open token page     Enter / i  Paste token and sign in",
+      "Esc / q  Cancel       Instructions and errors stay here until dismissed.",
     })
     vim.bo[buf].modifiable = false
   end
@@ -66,45 +75,38 @@ function M.open(host, actions)
   local function map(key, fn, desc)
     vim.keymap.set("n", key, fn, { buffer = buf, nowait = true, desc = desc })
   end
-  map("o", function()
+  function ui.open_browser()
     if ui.busy then
       return
     end
-    local ok, process, err = pcall(vim.ui.open, "https://" .. host .. "/-/profile/applications")
-    if not ok or not process then
-      ui.status("Could not open the browser. Press o to retry. " .. tostring(err or ""))
-    end
-  end, "Open GitLab application setup")
-  local function enter_id()
-    if ui.busy then
-      return
-    end
-    vim.ui.input({ prompt = "Public Application ID (not a token or secret): " }, function(id)
-      if not api.nvim_win_is_valid(win) or not id then
-        return
-      end
-      id = vim.trim(id)
-      if not id:match("^[%w_-]+$") or #id < 16 or id:match("^glpat%-") then
-        ui.status("Use the Application ID from your application's details, not a token or URL.")
-        return
-      end
-      actions.save(id)
-    end)
-  end
-  map("<CR>", enter_id, "Enter public Application ID")
-  map("i", enter_id, "Enter public Application ID")
-  map("y", function()
-    vim.fn.setreg("+", "http://localhost:7171/auth/redirect")
-    ui.status(
-      "Redirect URI copied. Paste it into the new application's Redirect URI field.",
-      ui.busy
+    local ok, process = pcall(
+      vim.ui.open,
+      "https://"
+        .. host
+        .. "/-/user_settings/personal_access_tokens?name=Neovim%20MR%20review&scopes=api"
     )
-  end, "Copy OAuth redirect URI")
-  map("r", function()
-    if not ui.busy then
-      actions.retry()
+    if not ok or not process then
+      ui.status("Could not open the browser. Press o to retry.")
     end
-  end, "Retry browser sign-in")
+  end
+  map("o", ui.open_browser, "Open GitLab personal access tokens")
+  local function enter_token()
+    if ui.busy then
+      return
+    end
+    local token = M.input_token()
+    if not api.nvim_win_is_valid(win) or not token or token == "" then
+      return
+    end
+    token = vim.trim(token)
+    if token == "" or token:find("%s") then
+      ui.status("Paste only the personal access token, without spaces or line breaks.")
+      return
+    end
+    actions.save(token)
+  end
+  map("<CR>", enter_token, "Paste personal access token and sign in")
+  map("i", enter_token, "Paste personal access token and sign in")
   map("<Esc>", ui.close, "Cancel GitLab sign-in")
   map("q", ui.close, "Cancel GitLab sign-in")
   api.nvim_create_autocmd("WinClosed", {

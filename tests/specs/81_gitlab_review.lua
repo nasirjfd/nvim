@@ -1,71 +1,14 @@
 local lib = require("lib")
 local h = require("support")
 
-lib.test("GitLab sign-in launches noninteractive HTTPS OAuth and resumes after approval", function()
-  local dir = h.tmpdir()
-  local screen = h.nvim(dir)
-  local command = screen:exec([[
+local function token_fixture(screen, picker)
+  screen:exec([[
     local client = require('core.gitlab-client')
-    local ctx = { host = 'gitlab.invalid', root = vim.fn.getcwd() }
-    _G.events = { launches = 0, done = 0, notices = {} }
-    vim.notify = function(msg) table.insert(_G.events.notices, msg) end
-    local system = vim.system
-    vim.system = function(args, opts, cb)
-      if args[1] ~= 'glab' then return system(args, opts, cb) end
-      _G.events.launches = _G.events.launches + 1
-      _G.complete = cb
-      _G.command = { args = args, opts = opts }
-      return {}
-    end
-    _G.login = function()
-      client.login(ctx, function() _G.events.done = _G.events.done + 1 end)
-    end
-    local windows = #vim.api.nvim_list_wins()
-    _G.login()
-    _G.login()
-    return { _G.command.args, _G.command.opts, _G.events.launches, #vim.api.nvim_list_wins() - windows }
-  ]])
-  lib.eq({
-    "glab",
-    "auth",
-    "login",
-    "--hostname",
-    "gitlab.invalid",
-    "--api-host",
-    "gitlab.invalid",
-    "--api-protocol",
-    "https",
-    "--git-protocol",
-    "https",
-    "--web",
-  }, command[1])
-  lib.eq("gitlab.invalid", command[2].env.GITLAB_HOST)
-  lib.eq(nil, command[2].stdin)
-  lib.eq({ 1, 0 }, { command[3], command[4] }, "one OAuth process, no terminal split")
-  screen:exec("_G.complete({ code = 1, stderr = \"set 'client_id' first; private-details\" })")
-  h.wait(screen, function()
-    return h.find_on_screen(screen, "Create your own application") ~= nil
-  end, "missing OAuth app must open lasting setup instructions, not a disappearing notification")
-  lib.ok(
-    not screen
-      :exec("return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\\n')")
-      :find("private-details", 1, true)
-  )
-  lib.eq(0, screen:exec("return _G.events.done"))
-  screen:input("<Esc>")
-  screen:exec("_G.login(); _G.complete({ code = 0 })")
-  h.wait(screen, function()
-    return screen:exec("return _G.events.done == 1")
-  end, "the picker did not resume after browser sign-in")
-  screen:close()
-end)
-
-lib.test(
-  "GitLab guided setup opens the browser, saves a public ID and continues sign-in",
-  function()
-    local screen = h.nvim(h.tmpdir())
-    screen:exec([[
-    _G.calls, _G.callbacks, _G.finished, _G.killed = {}, {}, 0, 0
+    client.token_login_supported = function() return true end
+    _G.calls, _G.callbacks, _G.notices, _G.finished, _G.killed = {}, {}, {}, 0, 0
+    _G.origin = vim.api.nvim_get_current_win()
+    for _, name in ipairs({'GITLAB_TOKEN', 'GITLAB_ACCESS_TOKEN', 'OAUTH_TOKEN'}) do vim.env[name] = nil end
+    vim.notify = function(message) table.insert(_G.notices, message) end
     local system = vim.system
     vim.system = function(args, opts, cb)
       if args[1] ~= 'glab' then return system(args, opts, cb) end
@@ -74,219 +17,292 @@ lib.test(
       return { kill = function() _G.killed = _G.killed + 1 end }
     end
     vim.ui.open = function(url) _G.url = url; return {} end
-    vim.ui.input = function(_, cb) _G.input = cb end
-      _G.login = function()
-        require('core.gitlab-client').login({ host = 'gitlab.invalid', root = vim.fn.getcwd() },
-          function() _G.finished = _G.finished + 1 end)
-      end
-      _G.login()
-      vim.system({ 'git', '--version' }, { text = true }):wait()
-      _G.callbacks[1]({ code = 1, stderr = 'missing client_id; private-details' })
+    require('core.gitlab-auth-setup').input_token = function() return _G.token end
+    _G.login = function()
+      client.login({host = 'gitlab.invalid', root = vim.fn.getcwd()}, function() _G.finished = _G.finished + 1 end)
+    end
   ]])
-    h.wait(screen, function()
-      return h.find_on_screen(screen, "Create your own application") ~= nil
-    end, "setup dialog did not open")
-    screen:input("o")
-    h.wait(screen, function()
-      return screen:exec("return _G.url ~= nil")
-    end, "setup browser action did not run")
-    lib.eq("https://gitlab.invalid/-/profile/applications", screen:exec("return _G.url"))
+  if picker then
+    screen:exec([[
+      local client = require('core.gitlab-client')
+      client.available = function() return true end
+      client.pages = function(_, _, done)
+        if _G.authorized then
+          done(nil, { { iid = 1, title = 'Read-only fixture', source_branch = 'feature', target_branch = 'main' } })
+        else
+          done('GitLab request failed (HTTP 401)')
+        end
+      end
+      vim.ui.select = function(items, _, done)
+        if type(items[1]) == 'string' then done(items[1]) else
+          _G.reloaded = vim.api.nvim_get_current_win() == _G.origin
+          done(nil) -- never open or write to an actual MR
+        end
+      end
+      require('core.gitlab-review').pick({host = 'gitlab.invalid', project = 'group/project', root = vim.fn.getcwd()}, _G.origin)
+    ]])
+  else
     screen:exec("_G.login()")
-    lib.eq(1, screen:exec("return #_G.calls"), "duplicate login must focus existing setup")
-    screen:input("<CR>")
-    h.wait(screen, function()
-      return screen:exec("return _G.input ~= nil")
-    end, "Application ID prompt did not open")
-    screen:exec("_G.input('glpat-not-a-public-app-id')")
-    lib.eq(1, screen:exec("return #_G.calls"), "never save a personal token as a client ID")
-    screen:exec("_G.input('  abcdef0123456789abcdef0123456789  ')")
+  end
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "Create a personal access token") ~= nil
+  end, "lasting token sign-in guide did not open")
+end
+
+local function submit_token(screen, count)
+  screen:exec("_G.token = 'glpat-fixture-token-123456789'")
+  screen:input("<CR>")
+  h.wait(screen, function()
+    return screen:exec("return #_G.calls") == count
+  end, "token was not submitted")
+end
+
+local function verify_token(screen, start)
+  screen:exec("_G.callbacks[" .. start .. "]({ code = 0 })")
+  h.wait(screen, function()
+    return screen:exec("return #_G.calls") == start + 1
+  end, "secure storage preference was not saved")
+  screen:exec("_G.callbacks[" .. (start + 1) .. "]({ code = 0 })")
+  h.wait(screen, function()
+    return screen:exec("return #_G.calls") == start + 2
+  end, "read-only token verification did not start")
+end
+
+lib.test(
+  "GitLab token sign-in opens the token page, uses private stdin and verifies access",
+  function()
+    local screen = h.nvim(h.tmpdir())
+    token_fixture(screen)
+    lib.eq(
+      "https://gitlab.invalid/-/user_settings/personal_access_tokens?name=Neovim%20MR%20review&scopes=api",
+      screen:exec("return _G.url")
+    )
+    lib.eq(0, screen:exec("return #_G.calls"), "no OAuth or config process before entering a token")
+    screen:exec("_G.login(); vim.system({'git', '--version'}, {text=true}):wait()")
+    lib.eq(0, screen:exec("return #_G.calls"), "duplicate login must focus the same guide")
+    submit_token(screen, 1)
+    local command = screen:exec("return _G.calls[1]")
     lib.eq({
       "glab",
-      "config",
-      "set",
-      "client_id",
-      "abcdef0123456789abcdef0123456789",
-      "-g",
-      "--host",
+      "auth",
+      "login",
+      "--hostname",
       "gitlab.invalid",
-    }, screen:exec("return _G.calls[2].args"))
-    screen:exec("_G.callbacks[2]({ code = 0 })")
-    h.wait(screen, function()
-      return screen:exec("return #_G.calls == 3")
-    end, "saved ID did not automatically resume browser OAuth")
-    lib.eq("login", screen:exec("return _G.calls[3].args[3]"))
-    lib.ok(h.find_on_screen(screen, "Authorize in your browser") ~= nil)
-    screen:input("oi<CR>r")
-    screen:exec("return true")
+      "--api-host",
+      "gitlab.invalid",
+      "--api-protocol",
+      "https",
+      "--git-protocol",
+      "https",
+      "--stdin",
+      "--use-keyring",
+    }, command.args)
+    lib.eq("glpat-fixture-token-123456789\n", command.opts.stdin)
     lib.eq(
-      3,
-      screen:exec("return #_G.calls"),
-      "pending OAuth must not allow overlapping setup attempts"
+      {
+        GITLAB_HOST = "gitlab.invalid",
+        GITLAB_API_HOST = "gitlab.invalid",
+        GLAB_API_PROTOCOL = "https",
+        GLAB_USE_KEYRING = "true",
+        GLAB_DEBUG = "false",
+      },
+      command.opts.env
     )
-    screen:exec("_G.callbacks[3]({ code = 124, stderr = 'private-details' })")
-    h.wait(screen, function()
-      return h.find_on_screen(screen, "timed out") ~= nil
-    end, "OAuth timeout must stay visible in the guide")
-    screen:input("r")
-    h.wait(screen, function()
-      return screen:exec("return #_G.calls == 4")
-    end, "retry action did not restart OAuth")
-    screen:exec("_G.callbacks[4]({ code = 0 })")
+    lib.ok(not vim.inspect(command.args):find("glpat-", 1, true))
+    lib.ok(not vim.inspect(command.opts.env):find("glpat-", 1, true))
+    screen:input("oi<CR>")
+    screen:exec("return true")
+    lib.eq(1, screen:exec("return #_G.calls"), "pending sign-in must not overlap")
+    verify_token(screen, 1)
+    lib.eq(
+      { "glab", "config", "set", "use_keyring", "true", "-g", "--host", "gitlab.invalid" },
+      screen:exec("return _G.calls[2].args")
+    )
+    lib.eq(
+      { "glab", "api", "--hostname", "gitlab.invalid", "user" },
+      screen:exec("return _G.calls[3].args")
+    )
+    lib.eq(0, screen:exec("return _G.finished"), "storing a token is not proof that it works")
+    screen:exec([[_G.callbacks[3]({code=0, stdout='{"id":11}', stderr=''})]])
     h.wait(screen, function()
       return screen:exec("return _G.finished == 1")
-    end, "successful OAuth did not resume the original MR picker callback")
-    lib.eq(0, screen:exec("return _G.killed"))
-    lib.ok(h.find_on_screen(screen, "GitLab sign-in setup") == nil)
+    end, "verified token did not resume the MR picker")
+    lib.ok(h.find_on_screen(screen, "GitLab token sign-in") == nil)
+    lib.ok(not screen:exec("return table.concat(_G.notices, '\\n')"):find("glpat-", 1, true))
     screen:close()
   end
 )
 
-lib.test("GitLab guided setup keeps errors visible and cancels without retrying", function()
+lib.test("GitLab token guide keeps browser, login and verification failures visible", function()
   local screen = h.nvim(h.tmpdir())
-  screen:exec([[
-    _G.calls, _G.callbacks, _G.finished = {}, {}, 0
-    local system = vim.system
-    vim.system = function(args, opts, cb)
-      if args[1] ~= 'glab' then return system(args, opts, cb) end
-      table.insert(_G.calls, args)
-      table.insert(_G.callbacks, cb)
-      return { kill = function() end }
-    end
-    vim.ui.open = function() return nil, 'browser unavailable' end
-    vim.ui.input = function(_, cb) _G.input = cb end
-    require('core.gitlab-client').login({ host = 'gitlab.invalid', root = vim.fn.getcwd() },
-      function() _G.finished = _G.finished + 1 end)
-    _G.callbacks[1]({ code = 1, stderr = 'OAuth client ID required' })
-  ]])
-  h.wait(screen, function()
-    return h.find_on_screen(screen, "Create your own application") ~= nil
-  end, "setup dialog did not open")
+  token_fixture(screen)
+  screen:exec("vim.ui.open = function() return nil, 'private-details' end")
   screen:input("o")
   h.wait(screen, function()
     return h.find_on_screen(screen, "Could not open the browser") ~= nil
-  end, "browser error must remain visible")
-  screen:input("i")
+  end, "browser error disappeared")
+  screen:exec("_G.token = nil")
+  screen:input("<CR>")
+  screen:exec("_G.token = '  '")
+  screen:input("<CR>")
+  screen:exec("return true")
+  lib.eq(0, screen:exec("return #_G.calls"), "empty or cancelled input must not sign in")
+  submit_token(screen, 1)
+  screen:exec("_G.callbacks[1]({code=1, stderr='private-details glpat-fixture-token-123456789'})")
   h.wait(screen, function()
-    return screen:exec("return _G.input ~= nil")
-  end, "public ID prompt did not open")
-  screen:exec("_G.input(nil); _G.input('  ')")
-  lib.eq(1, screen:exec("return #_G.calls"))
-  screen:exec(
-    "_G.input('abcdef0123456789abcdef0123456789'); _G.callbacks[2]({code = 1, stderr = 'private-details'})"
-  )
-  h.wait(screen, function()
-    return h.find_on_screen(screen, "Could not save the Application ID") ~= nil
-  end, "config error must remain visible")
-  lib.eq(2, screen:exec("return #_G.calls"), "config failure must not start OAuth")
+    return h.find_on_screen(screen, "Sign-in failed") ~= nil
+  end, "login failure disappeared")
   lib.ok(h.find_on_screen(screen, "private-details") == nil)
-  screen:input("<Esc>")
+  lib.ok(h.find_on_screen(screen, "glpat-fixture") == nil)
+  submit_token(screen, 2)
+  screen:exec("_G.callbacks[2]({code=124, stderr='private-details'})")
   h.wait(screen, function()
-    return h.find_on_screen(screen, "GitLab sign-in setup") == nil
-  end, "Esc did not cancel setup")
+    return h.find_on_screen(screen, "timed out") ~= nil
+  end, "login timeout disappeared")
+  submit_token(screen, 3)
+  verify_token(screen, 3)
+  screen:exec("_G.callbacks[5]({code=1, stderr='HTTP 401 private-details'})")
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "Token verification failed") ~= nil
+  end, "invalid token was accepted or verification error disappeared")
   lib.eq(0, screen:exec("return _G.finished"))
-  screen:close()
-end)
-
-lib.test("GitLab setup accepts the real ID prompt and cancels pending OAuth safely", function()
-  local screen = h.nvim(h.tmpdir())
-  screen:exec([[
-    _G.calls, _G.callbacks, _G.finished, _G.killed = {}, {}, 0, 0
-    local system = vim.system
-    vim.system = function(args, opts, cb)
-      if args[1] ~= 'glab' then return system(args, opts, cb) end
-      table.insert(_G.calls, args)
-      table.insert(_G.callbacks, cb)
-      return { kill = function() _G.killed = _G.killed + 1 end }
-    end
-    _G.login = function()
-      require('core.gitlab-client').login({ host = 'gitlab.invalid', root = vim.fn.getcwd() },
-        function() _G.finished = _G.finished + 1 end)
-    end
-    _G.login()
-    _G.callbacks[1]({ code = 1, stderr = 'missing client_id' })
-  ]])
-  h.wait(screen, function()
-    return h.find_on_screen(screen, "Create your own application") ~= nil
-  end, "setup did not open")
-  screen:input("<CR>")
-  h.wait(screen, function()
-    return screen:exec("return vim.bo.filetype == 'snacks_input' and vim.fn.mode() == 'i'")
-  end, "real public ID prompt did not open")
-  screen:input("abcdef0123456789abcdef0123456789<CR>")
-  h.wait(screen, function()
-    return screen:exec("return #_G.calls == 2")
-  end, "real input did not submit the public ID")
-  lib.eq("abcdef0123456789abcdef0123456789", screen:exec("return _G.calls[2][5]"))
-  screen:exec("_G.callbacks[2]({ code = 0 })")
-  h.wait(screen, function()
-    return screen:exec("return #_G.calls == 3")
-      and h.find_on_screen(screen, "Authorize in your browser") ~= nil
-  end, "setup did not retain the browser authorization status")
   screen:input("<Esc>")
   h.wait(screen, function()
-    return screen:exec("return _G.killed == 1")
-  end, "cancel did not stop the pending OAuth process")
-  screen:exec("_G.callbacks[3]({ code = 0 })")
-  screen:exec("return true") -- drain the scheduled completion before checking cancellation
-  lib.eq(0, screen:exec("return _G.finished"), "cancelled OAuth must not reopen the picker")
-  screen:exec("_G.login()")
-  lib.eq(4, screen:exec("return #_G.calls"), "cancel must allow a new sign-in attempt")
+    return h.find_on_screen(screen, "GitLab token sign-in") == nil
+  end, "Esc did not close the guide")
   screen:close()
 end)
 
-lib.test("GitLab guided sign-in reloads the MR picker in the original window", function()
+lib.test(
+  "GitLab token entry is masked, absent from buffers and history, and safely cancelled",
+  function()
+    local screen = h.nvim(h.tmpdir())
+    token_fixture(screen)
+    -- Use the real native secret prompt, not Snacks input (which stores input history).
+    screen:exec(
+      "package.loaded['core.gitlab-auth-setup'] = nil; _G.history = vim.fn.histnr('input')"
+    )
+    screen:input("<Esc>")
+    screen:exec("_G.login()")
+    screen:input("<CR>")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "GitLab personal access token:") ~= nil
+    end, "native secret prompt did not open")
+    screen:input("glpat-masked-fixture")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "*****") ~= nil
+    end, "token was not masked")
+    lib.ok(h.find_on_screen(screen, "glpat-masked-fixture") == nil)
+    lib.ok(screen:exec([[
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_loaded(buf) and table.concat(vim.api.nvim_buf_get_lines(buf,0,-1,false),'\n'):find('glpat-masked-fixture',1,true) then return false end
+    end
+    return true
+  ]]))
+    screen:input("<Esc>")
+    h.wait(screen, function()
+      return screen:exec("return vim.fn.getcmdtype() == ''")
+    end, "Esc did not cancel the secret prompt")
+    lib.eq(0, screen:exec("return #_G.calls"))
+    screen:input("i")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "GitLab personal access token:") ~= nil
+    end, "secret prompt did not reopen")
+    screen:input("glpat-masked-fixture<CR>")
+    h.wait(screen, function()
+      return screen:exec("return #_G.calls == 1")
+    end, "secret prompt did not submit")
+    lib.eq("glpat-masked-fixture\n", screen:exec("return _G.calls[1].opts.stdin"))
+    lib.eq(screen:exec("return _G.history"), screen:exec("return vim.fn.histnr('input')"))
+    screen:input("<Esc>")
+    h.wait(screen, function()
+      return screen:exec("return _G.killed == 1")
+    end, "cancel did not stop the pending sign-in")
+    screen:exec("_G.callbacks[1]({code=0}); return true")
+    screen:exec("return true")
+    lib.eq(0, screen:exec("return _G.finished"))
+    lib.eq(
+      1,
+      screen:exec("return #_G.calls"),
+      "cancelled completion must not save config or verify"
+    )
+    screen:close()
+  end
+)
+
+lib.test("GitLab token sign-in reloads the MR picker in its original window", function()
   local screen = h.nvim(h.tmpdir())
-  screen:exec([[
-    local client = require('core.gitlab-client')
-    _G.callbacks = {}
-    _G.origin = vim.api.nvim_get_current_win()
-    client.available = function() return true end
-    client.pages = function(_, _, done)
-      if _G.authorized then
-        done(nil, { { iid = 1, title = 'Read-only fixture', source_branch = 'feature', target_branch = 'main' } })
-      else
-        done('GitLab request failed (HTTP 401)')
-      end
-    end
-    vim.ui.select = function(items, _, done)
-      if type(items[1]) == 'string' then
-        done(items[1])
-      else
-        _G.reloaded = vim.api.nvim_get_current_win() == _G.origin
-        done(nil) -- never open or write to an actual MR
-      end
-    end
-    local system = vim.system
-    vim.system = function(args, opts, cb)
-      if args[1] ~= 'glab' then return system(args, opts, cb) end
-      table.insert(_G.callbacks, cb)
-      return { kill = function() end }
-    end
-    require('core.gitlab-review').pick({host = 'gitlab.invalid', project = 'group/project', root = vim.fn.getcwd()}, _G.origin)
-  ]])
-  h.wait(screen, function()
-    return screen:exec("return #_G.callbacks == 1")
-  end, "picker did not launch browser sign-in")
-  screen:exec("_G.callbacks[1]({ code = 1, stderr = 'missing client_id' })")
-  h.wait(screen, function()
-    return h.find_on_screen(screen, "Create your own application") ~= nil
-  end, "picker did not open guided sign-in")
-  screen:input("<CR>")
-  h.wait(screen, function()
-    return screen:exec("return vim.bo.filetype == 'snacks_input' and vim.fn.mode() == 'i'")
-  end, "Application ID prompt did not open")
-  screen:input("abcdef0123456789abcdef0123456789<CR>")
-  h.wait(screen, function()
-    return screen:exec("return #_G.callbacks == 2")
-  end, "Application ID was not submitted")
-  screen:exec("_G.callbacks[2]({ code = 0 })")
-  h.wait(screen, function()
-    return screen:exec("return #_G.callbacks == 3")
-  end, "browser sign-in did not resume")
-  screen:exec("_G.authorized = true; _G.callbacks[3]({ code = 0 })")
+  token_fixture(screen, true)
+  submit_token(screen, 1)
+  verify_token(screen, 1)
+  screen:exec([[_G.authorized = true; _G.callbacks[3]({code=0, stdout='{"id":11}'})]])
   h.wait(screen, function()
     return screen:exec("return _G.reloaded == true")
-  end, "authorization did not reload the MR picker in its original window")
+  end, "verified sign-in did not reload the original MR picker")
+  screen:close()
+end)
+
+lib.test("GitLab token sign-in refuses environment credential overrides", function()
+  local screen = h.nvim(h.tmpdir())
+  token_fixture(screen)
+  screen:exec("vim.env.GITLAB_TOKEN = 'fixture-env-secret'")
+  screen:exec("_G.token = 'glpat-fixture-token-123456789'")
+  screen:input("<CR>")
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "environment variable overrides glab") ~= nil
+  end, "credential override was not explained")
+  lib.eq(0, screen:exec("return #_G.calls"))
+  lib.ok(h.find_on_screen(screen, "fixture-env-secret") == nil)
+  screen:close()
+end)
+
+lib.test(
+  "GitLab token sign-in rejects an old CLI and keeps secure storage failures visible",
+  function()
+    local screen = h.nvim(h.tmpdir())
+    token_fixture(screen)
+    screen:exec([[
+    require('core.gitlab-client').token_login_supported = function() return false end
+    _G.token = 'glpat-fixture-token-123456789'
+  ]])
+    screen:input("<CR>")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "glab 1.135 or newer") ~= nil
+    end, "old glab must not receive a token")
+    lib.eq(0, screen:exec("return #_G.calls"))
+    screen:exec("require('core.gitlab-client').token_login_supported = function() return true end")
+    submit_token(screen, 1)
+    screen:exec("_G.callbacks[1]({code=0})")
+    h.wait(screen, function()
+      return screen:exec("return #_G.calls == 2")
+    end, "secure storage configuration did not start")
+    screen:exec("_G.callbacks[2]({code=1, stderr='private-details glpat-fixture-token-123456789'})")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Could not finish secure credential setup") ~= nil
+    end, "secure storage failure disappeared")
+    lib.eq(2, screen:exec("return #_G.calls"), "failed storage must not verify or resume MRs")
+    lib.eq(0, screen:exec("return _G.finished"))
+    lib.ok(h.find_on_screen(screen, "glpat-fixture") == nil)
+    screen:close()
+  end
+)
+
+lib.test("GitLab token verification ignores late success after cancellation", function()
+  local screen = h.nvim(h.tmpdir())
+  token_fixture(screen)
+  submit_token(screen, 1)
+  verify_token(screen, 1)
+  screen:input("<Esc>")
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "GitLab token sign-in") == nil
+  end, "verification could not be cancelled")
+  screen:exec([[_G.callbacks[3]({code=0, stdout='{"id":11}'})]])
+  screen:exec("return true")
+  lib.eq(0, screen:exec("return _G.finished"))
+  screen:exec("_G.login()")
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "Create a personal access token") ~= nil
+  end, "cancellation did not allow a new sign-in attempt")
   screen:close()
 end)
 
@@ -393,7 +409,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       return #files == 1 and files[1].path == 'a.txt' and vim.wo.winbar:find('Approve', 1, true) ~= nil
     ]])
   end, "m did not open the server's review with the changed-files list focused")
-  lib.eq("Sign in to gitlab.invalid in browser", screen:exec("return _G.choices[1]"))
+  lib.eq("Sign in to gitlab.invalid with a token", screen:exec("return _G.choices[1]"))
   lib.ok(screen:exec("return _G.choices[2]:find('feature → release', 1, true) ~= nil"))
   screen:exec([[
     require('codediff.ui.refresh').request(vim.api.nvim_get_current_tabpage(), { full = true },
@@ -448,7 +464,6 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       new_line = 1,
     },
   }, screen:exec("return _G.sent[1].body"))
-
   screen:input("gD")
   h.wait(screen, function()
     return screen:exec(
@@ -465,7 +480,6 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       "return _G.sent[2] and _G.sent[2].path == 'merge_requests/42/discussions/thread-42/notes'"
     )
   end, "reply did not target the existing discussion")
-
   screen:exec([[
     _G.mr.diff_refs = vim.tbl_extend('force', _G.refs, { head_sha = string.rep('a', 40) })
     _G.notes = {}

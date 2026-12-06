@@ -582,7 +582,7 @@ function M.pick(ctx, origin)
       end
       if err then
         return choose(
-          { "Sign in to " .. ctx.host .. " in browser", "Retry" },
+          { "Sign in to " .. ctx.host .. " with a token", "Retry" },
           err,
           tostring,
           function(action)
