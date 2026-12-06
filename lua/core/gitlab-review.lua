@@ -58,6 +58,24 @@ local function endpoint(iid)
   return ("merge_requests/%d"):format(iid)
 end
 
+local function open_in_browser(review)
+  local ctx, mr = review.ctx, review.mr
+  local suffix = ("/-/merge_requests/%d"):format(mr.iid)
+  local url = text(mr.web_url)
+  -- Prefer GitLab's canonical project path (it may have been renamed), but
+  -- don't hand the opener an arbitrary scheme or a different host.
+  if url:match("^https://([%w.%-]+)/[^%s?#]+$") ~= ctx.host or url:sub(-#suffix) ~= suffix then
+    local project = vim.tbl_map(function(part)
+      return vim.uri_encode(part, "rfc2396")
+    end, vim.split(ctx.project, "/", { plain = true }))
+    url = "https://" .. ctx.host .. "/" .. table.concat(project, "/") .. suffix
+  end
+  local _, err = vim.ui.open(url)
+  if err then
+    notify("Could not open the merge request in the browser", vim.log.levels.WARN)
+  end
+end
+
 local function latest(review, done, canceled)
   client.api(review.ctx, review.endpoint, nil, function(err, mr)
     if err then
@@ -362,7 +380,7 @@ end
 
 local function shortcut_help(actions, comment_action)
   local rows = { ("  %-6s %s"):format("c", comment_action[2] .. " (diff)") }
-  for _, key in ipairs({ "C", "r", "gD", "gA", "gR", "<Esc>" }) do
+  for _, key in ipairs({ "C", "r", "gD", "gA", "gr", "gR", "<Esc>" }) do
     rows[#rows + 1] = ("  %-6s %s"):format(key, actions[key][2])
   end
   local origin = api.nvim_get_current_win()
@@ -849,6 +867,12 @@ local function bind(review)
         M.approve(review)
       end,
       "Approve this merge request",
+    },
+    ["gr"] = {
+      function()
+        open_in_browser(review)
+      end,
+      "Open this merge request in the browser",
     },
     ["gR"] = {
       function()

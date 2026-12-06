@@ -536,6 +536,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     _G.refs = { base_sha = base, start_sha = base, head_sha = head }
     _G.mr = { iid = 42, state = 'opened', title = 'Fix payment', source_branch = 'feature',
       target_branch = 'release', author = { name = 'Ada' }, diff_refs = _G.refs,
+      web_url = 'https://gitlab.invalid/canonical/project/-/merge_requests/42',
       created_at = os.date('!%Y-%m-%dT%H:%M:%SZ', os.time() - 7200) }
     client.api = function(ctx, path, opts, done)
       assert(ctx.host == 'gitlab.invalid' and ctx.project == 'company/packages/project')
@@ -627,6 +628,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       table.insert(_G.confirms, prompt)
       return 1
     end
+    vim.ui.open = function(url) _G.browser_url = url; return {} end
     vim.cmd('CodeDiff scm')
   ]],
     { base, head }
@@ -659,11 +661,16 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   )
   lib.eq({ true, true, true }, screen:exec("return _G.hidden"))
   lib.ok(screen:exec("return vim.wo.winbar:find('%#GitLabReviewApprove#', 1, true) ~= nil"))
+  screen:input("gr")
+  h.wait(screen, function()
+    return screen:exec("return _G.browser_url == _G.mr.web_url")
+  end, "gr in the files pane did not open the canonical MR URL")
   screen:input("?")
   h.wait(screen, function()
     return screen:exec([[
       local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
       return lines:find('Approve this merge request', 1, true)
+        and lines:find('Open this merge request in the browser', 1, true)
         and lines:find('Refresh this merge request', 1, true)
         and lines:find('Comment on the changed line', 1, true)
         and lines:find('Comment on a removed line', 1, true)
@@ -708,6 +715,13 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       return s and vim.api.nvim_get_current_win() == s.modified_win and not s.refresh.loading
     ]])
   end, "Enter did not open the changed file")
+  screen:exec("_G.mr.web_url = 'https://other.invalid/somewhere/-/merge_requests/42'")
+  screen:input("gr")
+  h.wait(screen, function()
+    return screen:exec([[
+      return _G.browser_url == 'https://gitlab.invalid/company/packages/project/-/merge_requests/42'
+    ]])
+  end, "gr in the diff did not fall back to the selected project's MR URL")
   h.wait(screen, function()
     return h.find_on_screen(screen, "Comment on the removed line") ~= nil
       and h.find_on_screen(screen, "My earlier reply") ~= nil
