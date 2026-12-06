@@ -31,7 +31,9 @@ end
 function M.api(ctx, endpoint, options, done)
   options = options or {}
   local path = options.user and endpoint
-    or ("projects/" .. vim.uri_encode(ctx.project, "rfc3986") .. "/" .. endpoint)
+    -- Project paths are one API parameter. Neovim's rfc3986 encoder preserves
+    -- '/', so use component encoding here rather than producing extra route segments.
+    or ("projects/" .. vim.uri_encode(ctx.project, "rfc2396") .. "/" .. endpoint)
   local args = { "glab", "api", "--hostname", ctx.host }
   if options.body then
     vim.list_extend(args, { "--method", "POST", "--input", "-" })

@@ -30,7 +30,7 @@ local function token_fixture(screen, picker)
         if _G.authorized then
           done(nil, { { iid = 1, title = 'Read-only fixture', source_branch = 'feature', target_branch = 'main' } })
         else
-          done('GitLab request failed (HTTP 401)')
+          done('GitLab request failed (HTTP 401)', nil, '401')
         end
       end
       vim.ui.select = function(items, _, done)
@@ -98,16 +98,13 @@ lib.test(
       "--use-keyring",
     }, command.args)
     lib.eq("glpat-fixture-token-123456789\n", command.opts.stdin)
-    lib.eq(
-      {
-        GITLAB_HOST = "gitlab.invalid",
-        GITLAB_API_HOST = "gitlab.invalid",
-        GLAB_API_PROTOCOL = "https",
-        GLAB_USE_KEYRING = "true",
-        GLAB_DEBUG = "false",
-      },
-      command.opts.env
-    )
+    lib.eq({
+      GITLAB_HOST = "gitlab.invalid",
+      GITLAB_API_HOST = "gitlab.invalid",
+      GLAB_API_PROTOCOL = "https",
+      GLAB_USE_KEYRING = "true",
+      GLAB_DEBUG = "false",
+    }, command.opts.env)
     lib.ok(not vim.inspect(command.args):find("glpat-", 1, true))
     lib.ok(not vim.inspect(command.opts.env):find("glpat-", 1, true))
     screen:input("oi<CR>")
@@ -305,6 +302,87 @@ lib.test("GitLab token verification ignores late success after cancellation", fu
   end, "cancellation did not allow a new sign-in attempt")
   screen:close()
 end)
+
+lib.test("GitLab project API encodes namespace slashes as a single project parameter", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    local system = vim.system
+    _G.api_calls = {}
+    vim.system = function(args, opts, cb)
+      if args[1] ~= 'glab' then return system(args, opts, cb) end
+      table.insert(_G.api_calls, args)
+      cb({code=0, stdout='[]'})
+      return {}
+    end
+    require('core.gitlab-client').pages({host='gitlab.invalid', project='company/packages/project', root=vim.fn.getcwd()},
+      'merge_requests?state=opened', function(err, items)
+        assert(not err and #items == 0)
+        _G.api_done = true
+      end)
+  ]])
+  h.wait(screen, function()
+    return screen:exec("return _G.api_done == true")
+  end, "project API did not finish")
+  lib.eq({
+    "glab",
+    "api",
+    "--hostname",
+    "gitlab.invalid",
+    "projects/company%2fpackages%2fproject/merge_requests?state=opened&per_page=100&page=1",
+  }, screen:exec("return _G.api_calls[1]"))
+  screen:close()
+end)
+
+for _, code in ipairs({ "401", "403", "404", "500", "network" }) do
+  local status = code
+  lib.test("GitLab MR picker distinguishes authentication from " .. status .. " errors", function()
+    local screen = h.nvim(h.tmpdir())
+    screen:exec(
+      [[
+      local status = ...
+      local client = require('core.gitlab-client')
+      _G.signins = 0
+      client.available = function() return true end
+      client.pages = function(_, _, done)
+        done('GitLab request failed', nil, status ~= 'network' and status or nil)
+      end
+      client.login = function() _G.signins = _G.signins + 1 end
+      vim.ui.select = function(items, opts, done)
+        _G.error_choices, _G.error_title, _G.error_choose = items, opts.prompt, done
+      end
+      vim.ui.open = function(url) _G.project_url = url; return {} end
+      require('core.gitlab-review').pick({ host='gitlab.invalid', project='company/packages/project', root=vim.fn.getcwd() }, vim.api.nvim_get_current_win())
+    ]],
+      { status }
+    )
+    h.wait(screen, function()
+      return screen:exec("return _G.error_choices ~= nil")
+    end, "error actions were not shown")
+    local choices = screen:exec("return _G.error_choices")
+    lib.eq(status == "401" and "Sign in to gitlab.invalid with a token" or "Retry", choices[1])
+    lib.ok(
+      screen:exec(
+        "return _G.error_title:find('gitlab.invalid/company/packages/project',1,true) ~= nil"
+      )
+    )
+    lib.eq(0, screen:exec("return _G.signins"), "an API failure must not start authentication")
+    if status == "404" then
+      lib.ok(
+        screen:exec("return _G.error_title:find('repository path or project access',1,true) ~= nil")
+      )
+      screen:exec("_G.error_choose('Open project in browser')")
+      h.wait(screen, function()
+        return screen:exec("return _G.project_url ~= nil")
+      end, "project access check did not open in the browser")
+      lib.eq(
+        "https://gitlab.invalid/company/packages/project",
+        screen:exec("return _G.project_url")
+      )
+      lib.eq(0, screen:exec("return _G.signins"))
+    end
+    screen:close()
+  end)
+end
 
 lib.test("GitLab MR review parses GitLab hunk coordinates, including empty changes", function()
   local screen = h.nvim(h.tmpdir())

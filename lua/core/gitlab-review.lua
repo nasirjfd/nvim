@@ -576,18 +576,34 @@ function M.pick(ctx, origin)
   client.pages(
     ctx,
     "merge_requests?state=opened&order_by=updated_at&sort=desc",
-    function(err, items)
+    function(err, items, status)
       if not api.nvim_win_is_valid(origin) or api.nvim_get_current_win() ~= origin then
         return
       end
       if err then
+        local signin = "Sign in to " .. ctx.host .. " with a token"
+        local actions = { "Retry", "Open project in browser", signin }
+        local reason = err
+        if status == "401" then
+          actions = { signin, "Retry" }
+        elseif status == "403" then
+          reason = "Access denied; check project permissions and api scope (HTTP 403)"
+        elseif status == "404" then
+          reason = "Check selected repository path or project access (HTTP 404)"
+        end
         return choose(
-          { "Sign in to " .. ctx.host .. " with a token", "Retry" },
-          err,
+          actions,
+          reason .. " · " .. ctx.host .. "/" .. ctx.project,
           tostring,
           function(action)
             if action == "Retry" then
               M.pick(ctx, origin)
+            elseif action == "Open project in browser" then
+              local _, open_err =
+                vim.ui.open("https://" .. ctx.host .. "/" .. vim.uri_encode(ctx.project, "rfc3986"))
+              if open_err then
+                notify("Could not open the project's browser page", vim.log.levels.WARN)
+              end
             else
               client.login(ctx, function()
                 M.pick(ctx, origin)
