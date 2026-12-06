@@ -336,6 +336,15 @@ map("i", "<D-z>", "<C-o>u", { desc = "Undo" })
 map("n", "<D-S-z>", undo_or_redo(true), { desc = "Redo" })
 map("i", "<D-S-z>", "<C-o><C-r>", { desc = "Redo" })
 
+-- Unhandled Cmd keys otherwise insert their printable notation (e.g. <D-e>). Filter after
+-- mappings, so existing, lazy-loaded and buffer-local shortcuts still run normally. Unlike
+-- enumerating <Nop> mappings, this covers every character and modifier combination.
+vim.on_key(function(key)
+  if vim.api.nvim_get_mode().mode:sub(1, 1) == "i" and vim.fn.keytrans(key):match("^<[^>]*D%-") then
+    return ""
+  end
+end, vim.api.nvim_create_namespace("IgnoreUnhandledInsertCmd"))
+
 -- ════════════════════════════════════════════════════════════════════════════
 -- Keep these last. <Esc><BS> below starts with <Esc>, so a lone <Esc> would wait for a possible
 -- <BS>. A nowait <Esc> acts at once, but Neovim only honors nowait when it is defined after the
