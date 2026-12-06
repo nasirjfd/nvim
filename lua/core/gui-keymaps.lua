@@ -350,10 +350,19 @@ vim.on_key(function(key)
     return
   end
   local name = vim.fn.keytrans(key)
-  if
-    name:match("^<[^>]*D%-")
-    or (key:byte() == 0x80 and name:match("^<[^>]*C%-") and not ctrl_navigation[key])
-  then
+  if name:match("^<[^>]*D%-") then
+    -- Insert mappings already ran. Inherit the effective Normal shortcut only when there
+    -- is no Insert override. Resolve now, not at startup: plugins and prompts add mappings
+    -- later, sometimes buffer-locally. Ctrl+O preserves the insertion point and executes
+    -- the mapping normally (including expressions and Cmd+R's second-key reader). Require
+    -- a complete Normal mapping: a prefix alone could leave the next typed character
+    -- executing an unrelated Normal command when the chord does not match.
+    if vim.fn.maparg(name, "i") == "" and vim.fn.maparg(name, "n") ~= "" then
+      vim.api.nvim_feedkeys(vim.keycode("<C-o>") .. key, "mi", false)
+    end
+    return ""
+  end
+  if key:byte() == 0x80 and name:match("^<[^>]*C%-") and not ctrl_navigation[key] then
     return ""
   end
 end, vim.api.nvim_create_namespace("IgnoreUnhandledInsertCmd"))
