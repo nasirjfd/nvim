@@ -211,6 +211,76 @@ function M.leave_for_jump()
   if not ok then
     error(err)
   end
+  return err
+end
+
+-- A review shows GitLab's revision, not the checked-out file. Translate an unchanged
+-- line into the working buffer before asking its language server about that symbol.
+function M.definition_source(done)
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local s = lifecycle and lifecycle.get_session(api.nvim_get_current_tabpage())
+  if not (s and s.panel and s.panel.data and s.panel.data.snapshot) then
+    M.leave_for_jump()
+    return done()
+  end
+  local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
+  if win ~= s.original_win and win ~= s.modified_win then
+    return
+  end
+  local cursor = api.nvim_win_get_cursor(win)
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local original, modified = lifecycle.get_paths(api.nvim_get_current_tabpage())
+  local path = win == s.original_win and not s.single_side and s.layout ~= "inline" and original
+    or modified
+  if not path or path.absolute == "" or vim.fn.filereadable(path.absolute) ~= 1 then
+    return vim.notify("This review file is not available in the working tree", vim.log.levels.WARN)
+  end
+  local work = vim.fn.bufadd(path.absolute)
+  vim.fn.bufload(work)
+  local working = api.nvim_buf_get_lines(work, 0, -1, false)
+  local function join(contents)
+    return table.concat(contents, "\n") .. "\n"
+  end
+  local line = cursor[1]
+  local target = line
+  for _, change in ipairs(vim.diff(join(lines), join(working), { result_type = "indices" })) do
+    local start, count, _, replacement = unpack(change)
+    if count == 0 then
+      if line > start then
+        target = target + replacement
+      end
+    elseif line >= start + count then
+      target = target + replacement - count
+    elseif line >= start then
+      target = nil
+      break
+    end
+  end
+  if not target or lines[line] ~= working[target] then
+    return vim.notify(
+      "This review line differs from the working tree; open the MR revision to jump to its definition",
+      vim.log.levels.WARN
+    )
+  end
+  -- CodeDiff's navigation opens the *new* path for renames; do not query that path
+  -- using coordinates derived from the old file.
+  if
+    path == original
+    and modified
+    and modified.absolute ~= ""
+    and path.absolute ~= modified.absolute
+  then
+    return vim.notify("Jump from the new side of this renamed file", vim.log.levels.WARN)
+  end
+  if M.leave_for_jump() then
+    local destination = api.nvim_get_current_win()
+    vim.schedule(function()
+      if api.nvim_get_current_win() == destination and api.nvim_get_current_buf() == work then
+        api.nvim_win_set_cursor(destination, { target, cursor[2] })
+        done()
+      end
+    end)
+  end
 end
 
 function M.attach()

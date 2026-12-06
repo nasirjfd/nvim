@@ -1,8 +1,14 @@
 local client = require("core.gitlab-client")
+local picker = require("core.gitlab-picker")
 local M = {}
 local api = vim.api
 local reviews = {}
 local comment_ns = api.nvim_create_namespace("GitLabReviewComments")
+local function approve_highlight()
+  api.nvim_set_hl(0, "GitLabReviewApprove", { link = "DiagnosticOk" })
+end
+approve_highlight()
+api.nvim_create_autocmd("ColorScheme", { callback = approve_highlight })
 
 local function notify(message, level)
   vim.notify(message, level or vim.log.levels.INFO, { title = "GitLab Review" })
@@ -20,14 +26,23 @@ local function author(user)
   return type(user) == "table" and one_line(user.name or user.username) or "Unknown"
 end
 
-local function choose(items, title, label, done)
-  vim.ui.select(items, { prompt = title, format_item = label }, function(item)
+local function choose(items, title, label, done, snacks)
+  vim.ui.select(items, { prompt = title, format_item = label, snacks = snacks }, function(item)
     if item then
       vim.schedule(function()
         done(item)
       end)
     end
   end)
+end
+
+local function loading(message)
+  local notifier = Snacks.notifier
+  local id =
+    notifier.notify(message, nil, { title = "GitLab Review", timeout = false, history = false })
+  return function()
+    notifier.hide(id)
+  end
 end
 
 local function lifecycle()
@@ -78,9 +93,9 @@ local function header(review)
   end
   vim.wo[panel.winid].winbar = " "
     .. title:gsub("%%", "%%%%")
-    .. "%=%@v:lua.GitLabReviewApprove@ "
+    .. "%=%#GitLabReviewApprove#%@v:lua.GitLabReviewApprove@ "
     .. button
-    .. " %X"
+    .. " %X%*"
 end
 
 local function index_threads(review)
@@ -89,16 +104,64 @@ local function index_threads(review)
     local note = type(thread.notes) == "table" and thread.notes[1]
     local pos = note and note.position
     if client.same_refs(review.refs, pos) then
-      for _, side in ipairs({ "old", "new" }) do
-        local file, line = pos[side .. "_path"], pos[side .. "_line"]
-        if type(file) == "string" and type(line) == "number" then
-          markers[side][file] = markers[side][file] or {}
-          markers[side][file][line] = (markers[side][file][line] or 0) + 1
-        end
+      -- For a context line shared by both sides, show the thread once, on the new side.
+      local side = type(pos.new_line) == "number" and "new" or "old"
+      local file, line = pos[side .. "_path"], pos[side .. "_line"]
+      if type(file) == "string" and type(line) == "number" and line >= 1 and line % 1 == 0 then
+        markers[side][file] = markers[side][file] or {}
+        local at_line = markers[side][file]
+        at_line[line] = at_line[line] or {}
+        at_line[line][#at_line[line] + 1] = thread
       end
     end
   end
   review.markers = markers
+end
+
+local function comment_box(threads, width)
+  local limit = math.max(8, math.min(width - 5, 94))
+  local rows = {}
+  for _, thread in ipairs(threads) do
+    for index, note in ipairs(thread.notes) do
+      if not note.system then
+        rows[#rows + 1] = {
+          author(note.author) .. (index == 1 and note.resolved and " (resolved)" or ""),
+          "Title",
+        }
+        for _, line in ipairs(vim.split(text(note.body), "\n", { plain = true })) do
+          line = line:gsub("\t", "    "):gsub("%c", "")
+          while vim.fn.strdisplaywidth(line) > limit do
+            local count = vim.fn.strchars(line)
+            local n = math.min(limit, count)
+            while vim.fn.strdisplaywidth(vim.fn.strcharpart(line, 0, n)) > limit do
+              n = n - 1
+            end
+            rows[#rows + 1] = { vim.fn.strcharpart(line, 0, n), "NormalFloat" }
+            line = vim.fn.strcharpart(line, n)
+          end
+          rows[#rows + 1] = { line, "NormalFloat" }
+        end
+      end
+    end
+  end
+  if #rows == 0 then
+    return {}
+  end
+  local cell_width = 1
+  for _, row in ipairs(rows) do
+    row[1] = picker.clip(row[1], limit)
+    cell_width = math.max(cell_width, vim.fn.strdisplaywidth(row[1]))
+  end
+  local lines = { { { "┌" .. ("─"):rep(cell_width + 2) .. "┐", "FloatBorder" } } }
+  for _, row in ipairs(rows) do
+    lines[#lines + 1] = {
+      { "│ ", "FloatBorder" },
+      row,
+      { (" "):rep(cell_width - vim.fn.strdisplaywidth(row[1])) .. " │", "FloatBorder" },
+    }
+  end
+  lines[#lines + 1] = { { "└" .. ("─"):rep(cell_width + 2) .. "┘", "FloatBorder" } }
+  return lines
 end
 
 local function diff_side(s, win, buf, file)
@@ -109,32 +172,41 @@ local function diff_side(s, win, buf, file)
   return (original or file.deleted_file) and "old" or "new"
 end
 
--- Ephemeral, window-local markers: the working file opened via gd never receives these.
-api.nvim_set_decoration_provider(comment_ns, {
-  on_win = function(_, win, buf, top, bottom)
-    local tab = api.nvim_win_get_tabpage(win)
-    local review = reviews[tab]
-    local s = review and lifecycle().get_session(tab)
-    local selection = s and s.panel.data.current_selection
-    local file = selection and review.files[selection.path]
-    local side = s and diff_side(s, win, buf, file)
-    if not side or not review.markers or (s.refresh and s.refresh.loading) then
-      return false
-    end
-    local lines = review.markers[side][file[side .. "_path"]] or {}
-    for line, count in pairs(lines) do
-      if line > top and line <= bottom and line <= api.nvim_buf_line_count(buf) then
-        api.nvim_buf_set_extmark(buf, comment_ns, line - 1, 0, {
-          ephemeral = true,
-          virt_text = {
-            { ("  %d comment%s · gD"):format(count, count == 1 and "" or "s"), "Comment" },
-          },
-        })
+-- Attach boxes only to the immutable snapshot buffers, never to a working file.
+local function draw_comments(review)
+  local s = lifecycle().get_session(review.tab)
+  local selection = s and s.panel.data.current_selection
+  local file = selection and review.files[selection.path]
+  if not file or not review.markers or (s.refresh and s.refresh.loading) then
+    return
+  end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(review.tab)) do
+    local buf = api.nvim_win_get_buf(win)
+    local side = diff_side(s, win, buf, file)
+    local kind = vim.bo[buf].buftype
+    if side and (kind == "nofile" or kind == "nowrite") then
+      api.nvim_buf_clear_namespace(buf, comment_ns, 0, -1)
+      local lines = review.markers[side][file[side .. "_path"]] or {}
+      local width = api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff
+      for line, threads in pairs(lines) do
+        if line <= api.nvim_buf_line_count(buf) then
+          local box = comment_box(threads, width)
+          if #box > 0 then
+            api.nvim_buf_set_extmark(buf, comment_ns, line - 1, 0, { virt_lines = box })
+          end
+        end
+      end
+      if s.layout == "inline" and side == "new" then
+        local old = review.markers.old[file.old_path] or {}
+        local boxes = {}
+        for line, threads in pairs(old) do
+          boxes[line] = comment_box(threads, width)
+        end
+        require("codediff.ui.inline").annotate_deleted_lines(buf, boxes)
       end
     end
-    return false
-  end,
-})
+  end
+end
 
 local function load_threads(review, done)
   client.pages(review.ctx, review.endpoint .. "/discussions", function(err, threads)
@@ -143,7 +215,7 @@ local function load_threads(review, done)
     elseif reviews[review.tab] == review then
       review.threads = threads
       index_threads(review)
-      vim.cmd.redraw()
+      draw_comments(review)
       if done and active(review) then
         done()
       end
@@ -167,13 +239,13 @@ local function post(review, suffix, body, done)
   end)
 end
 
-local function float(lines, title, editable)
+local function float(lines, title, editable, fit)
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = editable
   local width = math.max(1, math.min(88, vim.o.columns - 6))
-  local height = math.max(1, math.min(16, vim.o.lines - 6))
+  local height = math.max(1, math.min(fit and #lines or 16, vim.o.lines - 6))
   local win = api.nvim_open_win(buf, true, {
     relative = "editor",
     row = math.floor((vim.o.lines - height) / 2),
@@ -191,6 +263,33 @@ local function float(lines, title, editable)
     end, { buffer = buf })
   end
   return buf, win
+end
+
+local function shortcut_help(review, panel)
+  local rows = {}
+  local function add(key, desc)
+    rows[#rows + 1] = ("  %-16s %s"):format(key, desc)
+  end
+  add("j / k", "Move through the changed files")
+  local mappings = api.nvim_buf_get_keymap(panel.bufnr, "n")
+  table.sort(mappings, function(a, b)
+    return a.lhs < b.lhs
+  end)
+  for _, map in ipairs(mappings) do
+    if map.desc and lifecycle().owns_keymap(review.tab, map.lhs, "n", panel.bufnr) then
+      add(map.lhs, map.desc)
+    end
+  end
+  vim.list_extend(rows, {
+    "",
+    "  In the diff",
+    "  gd               Jump to the definition of the member under the cursor",
+    "  gc               Comment on the changed line",
+  })
+  local buf, win = float(rows, " Merge request shortcuts ", false, true)
+  vim.keymap.set("n", "?", function()
+    api.nvim_win_close(win, true)
+  end, { buffer = buf })
 end
 
 local function compose(review, title, suffix, position)
@@ -379,12 +478,6 @@ local function bind(review)
   end
   local actions = {
     ["<Esc>"] = { back, "Back to the changed files or merge requests" },
-    ["gc"] = {
-      function()
-        comment(review, false)
-      end,
-      "Comment on the changed line",
-    },
     ["gC"] = {
       function()
         comment(review, true)
@@ -412,11 +505,79 @@ local function bind(review)
   }
   s.back = { key = { "<Esc>" }, fn = back, desc = actions["<Esc>"][2] }
   local function apply()
-    if reviews[tab] == review and life.get_session(tab) then
+    local current = life.get_session(tab)
+    if reviews[tab] == review and current then
       for key, action in pairs(actions) do
         life.set_tab_keymap(tab, "n", key, action[1], { desc = action[2] })
       end
+      local panel = life.get_panel_view(tab)
+      local function map(buf, key, fn, desc)
+        if buf and api.nvim_buf_is_valid(buf) then
+          life.set_buf_keymap(tab, buf, "n", key, fn, { silent = true, desc = desc })
+        end
+      end
+      if panel then
+        local resolve = require("codediff.keymap.resolve")
+        local normalize = require("codediff.keymap.normalize")
+        -- The files pane represents a server snapshot, not a working-tree repository.
+        local explorer = resolve.keymaps_for("explorer")
+        local view = resolve.keymaps_for("view")
+        local function remove(keys, names)
+          for _, name in ipairs(names) do
+            for _, key in ipairs(normalize.key_list(keys[name])) do
+              if not actions[key] then
+                life.del_buf_keymap(tab, panel.bufnr, "n", key)
+              end
+            end
+          end
+        end
+        remove(explorer, {
+          "stage_all",
+          "unstage_all",
+          "toggle_stage",
+          "toggle_stage_all",
+          "undo_commit",
+          "commit",
+          "stash",
+          "stash_apply",
+          "pull",
+          "push",
+          "fetch",
+          "checkout_branch",
+          "rename_branch",
+          "open_repo",
+          "skip_file",
+          "restore",
+          "toggle_inline_actions",
+          "toggle_staged",
+          "toggle_changes",
+          "refresh",
+        })
+        remove(
+          view,
+          { "diff_get", "diff_put", "toggle_stage", "toggle_staged_view", "copy_reference" }
+        )
+        for _, key in ipairs(normalize.key_list(view.show_help)) do
+          map(panel.bufnr, key, function()
+            shortcut_help(review, panel)
+          end, "Show merge request shortcuts")
+        end
+        map(panel.bufnr, "?", function()
+          shortcut_help(review, panel)
+        end, "Show merge request shortcuts")
+        if explorer.refresh then
+          for _, key in ipairs(normalize.key_list(explorer.refresh)) do
+            map(panel.bufnr, key, actions.gR[1], actions.gR[2])
+          end
+        end
+      end
+      for _, buf in pairs({ current.original_bufnr, current.modified_bufnr }) do
+        map(buf, "gc", function()
+          comment(review, false)
+        end, "Comment on the changed line")
+      end
       header(review)
+      draw_comments(review)
     end
   end
   local group = api.nvim_create_augroup("GitLabReview" .. tab, { clear = true })
@@ -521,31 +682,38 @@ function M.open_mr(ctx, origin, item, replacement)
     return
   end
   local start = api.nvim_get_current_tabpage()
+  local loaded = loading(("Loading merge request !%d…"):format(item.iid))
   local function current()
     return api.nvim_win_is_valid(origin) and api.nvim_get_current_tabpage() == start
   end
   local path = endpoint(item.iid)
   client.api(ctx, path, nil, function(err, mr)
     if err then
+      loaded()
       return notify(err, vim.log.levels.WARN)
     elseif not client.valid_refs(mr.diff_refs) then
+      loaded()
       return notify("GitLab has not prepared the MR diff yet", vim.log.levels.WARN)
     end
     client.pages(ctx, path .. "/diffs", function(diff_err, diffs)
       if diff_err then
+        loaded()
         return notify(diff_err, vim.log.levels.WARN)
       end
       -- The list endpoint follows the current version. Reject a push during pagination.
       client.api(ctx, path, nil, function(check_err, current_mr)
         if check_err then
+          loaded()
           return notify(check_err, vim.log.levels.WARN)
         elseif not client.same_refs(mr.diff_refs, current_mr.diff_refs) then
+          loaded()
           return notify(
             "The MR changed while loading; reopen it to review the new version",
             vim.log.levels.WARN
           )
         end
         client.ensure_objects(ctx, item.iid, mr.diff_refs, function(fetch_err)
+          loaded()
           if fetch_err then
             notify(fetch_err, vim.log.levels.WARN)
           elseif current() then
@@ -573,10 +741,12 @@ function M.pick(ctx, origin)
   if not client.available() then
     return notify("Install the GitLab CLI: brew install glab", vim.log.levels.WARN)
   end
+  local loaded = loading("Loading merge requests…")
   client.pages(
     ctx,
     "merge_requests?state=opened&order_by=updated_at&sort=desc",
     function(err, items, status)
+      loaded()
       if not api.nvim_win_is_valid(origin) or api.nvim_get_current_win() ~= origin then
         return
       end
@@ -615,22 +785,22 @@ function M.pick(ctx, origin)
       if #items == 0 then
         return notify("No open merge requests in " .. ctx.project)
       end
-      choose(items, "Open merge requests · " .. ctx.project, function(mr)
-        local updated = text(mr.updated_at):sub(1, 16):gsub("T", " ")
-        return ("!%d  %s%s   ·   %s   ·   %s → %s   ·   %s"):format(
-          mr.iid,
-          mr.draft and "[Draft] " or "",
-          one_line(mr.title),
+      local function fields(mr)
+        return {
+          "!" .. mr.iid,
+          (mr.draft and "[Draft] " or "") .. one_line(mr.title),
           author(mr.author),
-          one_line(mr.source_branch),
-          one_line(mr.target_branch),
-          updated
-        )
+          one_line(mr.source_branch) .. " → " .. one_line(mr.target_branch),
+          picker.age(mr.created_at or mr.updated_at),
+        }
+      end
+      choose(items, "Open merge requests · " .. ctx.project, function(mr)
+        return table.concat(fields(mr), "   ")
       end, function(mr)
         if api.nvim_win_is_valid(origin) then
           M.open_mr(ctx, origin, mr)
         end
-      end)
+      end, picker.options(#items, fields))
     end
   )
 end

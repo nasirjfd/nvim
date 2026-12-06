@@ -54,8 +54,12 @@ vim.api.nvim_create_autocmd("BufWinEnter", {
 -- opens the picker. `on_self` runs instead of jumping when the target is the cursor's own line
 -- (already on the definition).
 local function lsp_goto(method, fallback, first, on_self)
+  local win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
   vim.lsp.buf[method]({
     on_list = function(res)
+      if vim.api.nvim_get_current_win() ~= win or vim.api.nvim_get_current_buf() ~= buf then
+        return
+      end
       local seen, items = {}, {}
       for _, item in ipairs(res.items) do
         local key = item.filename .. ":" .. item.lnum
@@ -1248,14 +1252,18 @@ return {
     {
       "gd",
       function()
-        outside_diff()
-        -- On a usage: jump to the definition. Already on the definition: list its usages
-        -- (a single usage is opened directly).
-        lsp_goto("definition", function()
-          Snacks.picker.lsp_definitions()
-        end, true, function()
-          -- usages asked for while the cursor rested on the name (or the list opens loading): core/usages.lua
-          require("core.usages").show()
+        require("core.git-jumps").definition_source(function()
+          -- On a usage, jump to its definition; on the definition, list its usages.
+          lsp_goto(
+            "definition",
+            function()
+              Snacks.picker.lsp_definitions()
+            end,
+            true,
+            function()
+              require("core.usages").show()
+            end
+          )
         end)
       end,
       desc = "Definition",

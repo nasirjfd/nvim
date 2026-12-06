@@ -406,11 +406,50 @@ lib.test("GitLab MR review parses GitLab hunk coordinates, including empty chang
   screen:close()
 end)
 
+lib.test("GitLab MR picker keeps wide and short rows in aligned columns", function()
+  local screen = h.nvim(h.repo({ ["a.txt"] = { "test" } }))
+  screen:exec([[
+    local client = require('core.gitlab-client')
+    client.available = function() return true end
+    client.pages = function(_, _, done)
+      local now = os.date('!%Y-%m-%dT%H:%M:%SZ', os.time() - 86400 * 2)
+      done(nil, {
+        { iid = 7, title = ('漢字'):rep(90), author = { name = 'Long Title Author' },
+          source_branch = 'feature', target_branch = 'release', created_at = now },
+        { iid = 128, draft = true, title = 'Short title', author = { name = 'Short Title Author' },
+          source_branch = 'example', target_branch = 'main', created_at = now },
+      })
+    end
+    require('core.gitlab-review').pick({ host = 'gitlab.invalid', project = 'example/project' },
+      vim.api.nvim_get_current_win())
+  ]])
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "Long Title Author") ~= nil
+      and h.find_on_screen(screen, "Short Title Author") ~= nil
+  end, "the real Snacks picker did not render both MR rows")
+  lib.eq(
+    { true, true, true },
+    screen:exec([[
+      local picker = Snacks.picker.get({ source = 'select' })[1]
+      local function column(row, text)
+        local start = assert(row:find(text, 1, true))
+        return vim.fn.strdisplaywidth(row:sub(1, start - 1))
+      end
+      local lines = vim.api.nvim_buf_get_lines(picker.list.win.buf, 0, 2, false)
+      local long, short = lines[1], lines[2]
+      if short:find('Long Title Author', 1, true) then long, short = short, long end
+      return { vim.api.nvim_win_get_width(picker.list.win.win) > vim.o.columns * 0.85,
+        column(long, 'Long Title Author') == column(short, 'Short Title Author'),
+        column(long, '2 days ago') == column(short, '2 days ago') }
+    ]])
+  )
+end)
+
 lib.test("GitLab MR review uses the server file list and rejects a stale approval", function()
-  local dir = h.repo({ ["a.txt"] = { "old", "context" } })
+  local dir = h.repo({ ["a.txt"] = { "old", "member()", "member definition" } })
   local base = vim.trim(h.git(dir, "rev-parse", "HEAD"))
   h.git(dir, "checkout", "-qb", "feature")
-  h.write(dir .. "/a.txt", { "new", "context" })
+  h.write(dir .. "/a.txt", { "new", "inserted", "member()", "member definition" })
   h.write(dir .. "/not-in-server-diff.txt", { "not shown" })
   h.git(dir, "add", ".")
   h.git(dir, "commit", "-qm", "MR changes")
@@ -424,9 +463,20 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     local client = require('core.gitlab-client')
     client.available = function() return true end
     _G.sent, _G.choices = {}, {}
+    _G.progress, _G.hidden = {}, {}
+    Snacks.notifier.notify = function(msg, _, opts)
+      if opts.timeout == false then
+        table.insert(_G.progress, msg)
+        return #_G.progress
+      end
+    end
+    Snacks.notifier.hide = function(id)
+      _G.hidden[id] = true
+    end
     _G.refs = { base_sha = base, start_sha = base, head_sha = head }
     _G.mr = { iid = 42, state = 'opened', title = 'Fix payment', source_branch = 'feature',
-      target_branch = 'release', author = { name = 'Ada' }, diff_refs = _G.refs }
+      target_branch = 'release', author = { name = 'Ada' }, diff_refs = _G.refs,
+      created_at = os.date('!%Y-%m-%dT%H:%M:%SZ', os.time() - 7200) }
     client.api = function(ctx, path, opts, done)
       assert(ctx.host == 'gitlab.invalid' and ctx.project == 'company/packages/project')
       if opts and opts.body then
@@ -446,14 +496,24 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
         if not _G.signed_in then return done("GitLab request failed (HTTP 401)", nil, "401") end
         done(nil, { _G.mr })
       elseif path:match('/diffs$') then
-        done(nil, { { old_path = 'a.txt', new_path = 'a.txt', diff = '@@ -1,2 +1,2 @@\n-old\n+new\n context\n' } })
+        done(nil, { { old_path = 'a.txt', new_path = 'a.txt', diff = '@@ -1,3 +1,4 @@\n-old\n+new\n+inserted\n member()\n member definition\n' } })
       else
         assert(path:match('/discussions$'), path)
-        done(nil, { { id = 'thread-42', notes = {
+        local threads = { { id = 'thread-42', notes = {
           { author = { name = 'Grace' }, body = 'Can you explain this?',
             position = vim.tbl_extend('force', _G.refs, { old_path = 'a.txt', new_path = 'a.txt', new_line = 1 }) },
           { author = { name = 'Me' }, body = 'My earlier reply' },
-        } } })
+        } }, { id = 'old-thread', notes = {
+          { author = { name = 'Another reviewer' }, body = 'Comment on the removed line',
+            position = vim.tbl_extend('force', _G.refs, { old_path = 'a.txt', new_path = 'a.txt', old_line = 1 }) },
+        } } }
+        if _G.sent[1] then
+          local posted = _G.sent[1].body
+          threads[#threads + 1] = { id = 'posted', notes = {
+            { author = { name = 'Me' }, body = posted.body, position = posted.position },
+          } }
+        end
+        done(nil, threads)
       end
     end
     client.login = function(ctx, done)
@@ -489,6 +549,25 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   end, "m did not open the server's review with the changed-files list focused")
   lib.eq("Sign in to gitlab.invalid with a token", screen:exec("return _G.choices[1]"))
   lib.ok(screen:exec("return _G.choices[2]:find('feature → release', 1, true) ~= nil"))
+  lib.ok(screen:exec("return _G.choices[2]:find('2 hours ago', 1, true) ~= nil"))
+  lib.eq(
+    { "Loading merge requests…", "Loading merge requests…", "Loading merge request !42…" },
+    screen:exec("return _G.progress")
+  )
+  lib.eq({ true, true, true }, screen:exec("return _G.hidden"))
+  lib.ok(screen:exec("return vim.wo.winbar:find('%#GitLabReviewApprove#', 1, true) ~= nil"))
+  screen:input("?")
+  h.wait(screen, function()
+    return screen:exec([[
+      local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+      return lines:find('Approve this merge request', 1, true)
+        and lines:find('Refresh this merge request', 1, true)
+        and lines:find('Toggle list/tree view', 1, true)
+        and not lines:find('Stage all files', 1, true)
+        and not lines:find('Check out or create a branch', 1, true)
+    ]])
+  end, "the files pane did not show review-specific shortcuts")
+  screen:input("?")
   screen:exec([[
     require('codediff.ui.refresh').request(vim.api.nvim_get_current_tabpage(), { full = true },
       function() _G.snapshot_refreshed = true end)
@@ -508,20 +587,42 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   h.wait(screen, function()
     return screen:exec([[
       local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
-      return s and vim.api.nvim_get_current_win() == s.modified_win and vim.api.nvim_get_current_line() == 'new'
+      return s and vim.api.nvim_get_current_win() == s.modified_win and not s.refresh.loading
     ]])
-  end, "Enter did not open the changed line")
+  end, "Enter did not open the changed file")
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "Comment on the removed line") ~= nil
+      and h.find_on_screen(screen, "My earlier reply") ~= nil
+  end, "comments did not appear on both sides of the split diff")
   screen:input("t")
   h.wait(screen, function()
     return screen:exec([[
       local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
       return s and s.layout == 'inline' and not s.refresh.loading and not s.refresh.running
-        and vim.api.nvim_get_current_line() == 'new'
     ]])
   end, "t did not open the inline review")
   h.wait(screen, function()
-    return h.find_on_screen(screen, "1 comment · gD") ~= nil
-  end, "the existing comment was not marked on the changed line")
+    return h.find_on_screen(screen, "Can you explain this?") ~= nil
+      and h.find_on_screen(screen, "My earlier reply") ~= nil
+  end, "both authors' comments should appear below the changed line without gD")
+  lib.ok(
+    screen:exec([[
+    local inline = require('codediff.ui.inline')
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(0, inline.ns_inline, 0, -1, { details = true })) do
+      local rows = mark[4].virt_lines or {}
+      if rows[1] and rows[1][1][1] == 'old' then
+        for _, row in ipairs(rows) do
+          for _, chunk in ipairs(row) do
+            if chunk[1] == 'Comment on the removed line' then return true end
+          end
+        end
+      end
+    end
+    return false
+  ]]),
+    "a deleted line should have its own box in inline mode"
+  )
+  screen:exec("vim.api.nvim_win_set_cursor(0, { 1, 0 })")
   screen:input("gc")
   h.wait(screen, function()
     return screen:exec("return vim.bo.buftype == 'nofile' and vim.fn.mode() == 'i'")
@@ -542,6 +643,10 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       new_line = 1,
     },
   }, screen:exec("return _G.sent[1].body"))
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "Looks good") ~= nil
+      and screen:exec("return vim.bo.buftype == 'nofile' and not vim.bo.modifiable")
+  end, "the newly posted comment did not appear inline")
   screen:input("gD")
   h.wait(screen, function()
     return screen:exec(
@@ -558,6 +663,26 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       "return _G.sent[2] and _G.sent[2].path == 'merge_requests/42/discussions/thread-42/notes'"
     )
   end, "reply did not target the existing discussion")
+  screen:exec([[
+    local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
+    vim.api.nvim_set_current_win(s.modified_win)
+    vim.api.nvim_win_set_cursor(s.modified_win, { 3, 2 })
+    vim.lsp.buf.definition = function(opts)
+      _G.definition_source = { cursor = vim.api.nvim_win_get_cursor(0), line = vim.api.nvim_get_current_line() }
+      opts.on_list({ items = {{ filename = vim.api.nvim_buf_get_name(0), lnum = 3, col = 1 }} })
+    end
+  ]])
+  screen:input("gd")
+  h.wait(screen, function()
+    return screen:exec("return vim.api.nvim_get_current_line() == 'member definition'")
+  end, "gd did not reach the member definition")
+  lib.eq({ cursor = { 2, 2 }, line = "member()" }, screen:exec("return _G.definition_source"))
+  screen:input("<C-o>")
+  h.wait(screen, function()
+    return screen:exec(
+      "return vim.api.nvim_get_current_line() == 'member()' and vim.bo.buftype == 'nofile'"
+    )
+  end, "Ctrl+O did not return to the review")
   screen:exec([[
     _G.mr.diff_refs = vim.tbl_extend('force', _G.refs, { head_sha = string.rep('a', 40) })
     _G.notes = {}
