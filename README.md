@@ -12,11 +12,28 @@ A minimal, fast Neovim configuration for Neovim 0.11+ with lazy-loading, LSP sup
 # Core requirements
 brew install neovim    # v0.11+ required
 brew install git
+brew install glab      # GitLab merge request review and browser sign-in
 brew install ripgrep   # Fast grep (used by picker)
 brew install fd        # Fast find (used by picker)
 nvm install --lts      # Required for Node-based LSPs and tools
 brew install fribidi   # Right-to-left text (Persian, Arabic, Hebrew) drawn in visual order
 ```
+
+### GitLab merge request review
+
+Press `m` on a repository or file in Source Control to list that repository's open
+merge requests. Select one with Enter. Sign in through the browser if prompted;
+on self-managed hosts, your organization may need to provide a public OAuth
+application ID for `glab`.
+
+The review opens GitLab's changed-file list and pinned base/head snapshots in
+CodeDiff without checking out a branch. Enter opens a file, `t` switches diff
+layout, and Esc goes back to the file list and then the MR picker. Use `gD` for
+existing discussions (`r` to reply), `gc` to comment on a changed line, or `gC`
+to select a removed line in inline mode. Ctrl+Enter confirms posting. Click
+**Approve** or press `gA` to confirm an approval; this never merges the MR.
+Use `gR` to refresh a review. GitLab may omit patches for large or binary files;
+the editor only accepts inline comments on lines supplied by GitLab.
 
 ### 2. Fonts (Required)
 

@@ -343,6 +343,20 @@ return {
         group = group,
         pattern = { "codediff-explorer", "codediff-history" },
         callback = function(args)
+          if args.match == "codediff-explorer" then
+            vim.keymap.set("n", "m", function()
+              local view =
+                require("codediff.ui.lifecycle").get_panel_view(vim.api.nvim_get_current_tabpage())
+              if view and view.data.kind == "scm" then
+                return "<Cmd>lua require('core.gitlab-review').pick()<CR>"
+              end
+              return "m"
+            end, {
+              buffer = args.buf,
+              expr = true,
+              desc = "Review GitLab merge requests",
+            })
+          end
           vim.keymap.set("n", "ggm", function()
             require("core.git-merge-requests").open()
           end, {

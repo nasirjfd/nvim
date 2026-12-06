@@ -6,7 +6,7 @@ local function run(root, args)
 end
 
 -- Match ggr's remote preference: the branch's upstream, then origin, then the first remote.
-function M.url(root)
+function M.remote(root)
   local upstream = run(root, { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}" })
   local remote = upstream:match("^([^/]+)/")
   local remotes = vim.split(run(root, { "remote" }), "\n", { trimempty = true })
@@ -21,13 +21,26 @@ function M.url(root)
   if not url then
     return nil, "Cannot make a browser URL from the " .. remote .. " remote"
   end
-  return url .. (url:match("^https://github%.com/") and "/pulls" or "/-/merge_requests")
+  return { name = remote, url = url }
+end
+
+function M.url(root)
+  local remote, err = M.remote(root)
+  if not remote then
+    return nil, err
+  end
+  return remote.url
+    .. (remote.url:match("^https://github%.com/") and "/pulls" or "/-/merge_requests")
+end
+
+function M.selected_root()
+  local panel = require("codediff.ui.lifecycle").get_panel_view(vim.api.nvim_get_current_tabpage())
+  local actions = require("codediff.ui.explorer.actions")
+  return panel and actions.root_of(panel, panel.tree and panel.tree:get_node())
 end
 
 function M.open()
-  local panel = require("codediff.ui.lifecycle").get_panel_view(vim.api.nvim_get_current_tabpage())
-  local actions = require("codediff.ui.explorer.actions")
-  local root = panel and actions.root_of(panel, panel.tree and panel.tree:get_node())
+  local root = M.selected_root()
   if not root then
     vim.notify(
       "Select a repository or file in the Git pane first",
