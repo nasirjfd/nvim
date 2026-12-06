@@ -54,8 +54,10 @@ lib.test("Git Shift+S offers to stage all before stashing when nothing is staged
   end, "stash name prompt did not open")
   screen:input("saved changes<CR>")
   h.wait(screen, function()
+    -- The stash ref appears before `stash push` finishes updating the index.
+    -- Observe status without taking the optional index lock away from the writer.
     return h.git(dir, "stash", "list"):find("saved changes", 1, true) ~= nil
-      and h.git(dir, "status", "--porcelain") == ""
+      and h.git(dir, "--no-optional-locks", "status", "--porcelain") == ""
   end, "confirmed changes were not stashed")
   lib.eq("", h.git(dir, "status", "--porcelain"), "all changes should be stashed")
   lib.eq("changed\n", h.git(dir, "show", "stash@{0}:a.txt"))
