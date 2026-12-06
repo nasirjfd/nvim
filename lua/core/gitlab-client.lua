@@ -38,7 +38,10 @@ function M.api(ctx, endpoint, options, done)
   if options.method == "DELETE" then
     vim.list_extend(args, { "--method", "DELETE" })
   elseif options.body then
-    vim.list_extend(args, { "--method", "POST", "--input", "-" })
+    vim.list_extend(
+      args,
+      { "--method", options.method == "PUT" and "PUT" or "POST", "--input", "-" }
+    )
   end
   args[#args + 1] = path
   run(args, {

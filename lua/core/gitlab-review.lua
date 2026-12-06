@@ -1,5 +1,6 @@
 local client = require("core.gitlab-client")
 local picker = require("core.gitlab-picker")
+local editor = require("core.gitlab-inline-editor")
 local M = {}
 local api = vim.api
 local reviews = {}
@@ -118,36 +119,52 @@ local function index_threads(review)
   review.markers = markers
 end
 
-local function comment_box(threads, width)
+local function comment_box(threads, width, draft)
   local limit = math.max(8, math.min(width - 5, 94))
   local rows = {}
+  local body_offset
+  local function edit(heading)
+    local hint = draft.saving and " · " .. draft.saving
+      or " · Ctrl+Enter to submit · Esc to cancel"
+    rows[#rows + 1] = { heading .. hint, "Title" }
+    -- The box's top border occupies the first virtual row.
+    body_offset = #rows + 2
+    for _ = 1, draft.height do
+      rows[#rows + 1] = { "", "NormalFloat" }
+    end
+  end
   for _, thread in ipairs(threads) do
     for index, note in ipairs(thread.notes) do
       if not note.system then
-        rows[#rows + 1] = {
-          author(note.author) .. (index == 1 and note.resolved and " (resolved)" or ""),
-          "Title",
-        }
-        for _, line in ipairs(vim.split(text(note.body), "\n", { plain = true })) do
-          line = line:gsub("\t", "    "):gsub("%c", "")
-          while vim.fn.strdisplaywidth(line) > limit do
-            local count = vim.fn.strchars(line)
-            local n = math.min(limit, count)
-            while vim.fn.strdisplaywidth(vim.fn.strcharpart(line, 0, n)) > limit do
-              n = n - 1
+        local heading = author(note.author)
+          .. (index == 1 and note.resolved and " (resolved)" or "")
+        if draft and draft.note and note.id == draft.note.id then
+          edit(heading .. " (editing)")
+        else
+          rows[#rows + 1] = { heading, "Title" }
+          for _, line in ipairs(vim.split(text(note.body), "\n", { plain = true })) do
+            line = line:gsub("\t", "    "):gsub("%c", "")
+            while vim.fn.strdisplaywidth(line) > limit do
+              local n = math.min(limit, vim.fn.strchars(line))
+              while vim.fn.strdisplaywidth(vim.fn.strcharpart(line, 0, n)) > limit do
+                n = n - 1
+              end
+              rows[#rows + 1] = { vim.fn.strcharpart(line, 0, n), "NormalFloat" }
+              line = vim.fn.strcharpart(line, n)
             end
-            rows[#rows + 1] = { vim.fn.strcharpart(line, 0, n), "NormalFloat" }
-            line = vim.fn.strcharpart(line, n)
+            rows[#rows + 1] = { line, "NormalFloat" }
           end
-          rows[#rows + 1] = { line, "NormalFloat" }
         end
       end
     end
   end
+  if draft and not body_offset then
+    edit(draft.note and "Edit comment" or "New comment")
+  end
   if #rows == 0 then
     return {}
   end
-  local cell_width = 1
+  local cell_width = draft and limit or 1
   for _, row in ipairs(rows) do
     row[1] = picker.clip(row[1], limit)
     cell_width = math.max(cell_width, vim.fn.strdisplaywidth(row[1]))
@@ -161,7 +178,7 @@ local function comment_box(threads, width)
     }
   end
   lines[#lines + 1] = { { "└" .. ("─"):rep(cell_width + 2) .. "┘", "FloatBorder" } }
-  return lines
+  return lines, body_offset, cell_width
 end
 
 local function diff_side(s, win, buf, file)
@@ -177,7 +194,14 @@ local function draw_comments(review)
   local s = lifecycle().get_session(review.tab)
   local selection = s and s.panel.data.current_selection
   local file = selection and review.files[selection.path]
+  local draft = review.draft
+  if draft then
+    draft.anchor = nil
+  end
   if not file or not review.markers or (s.refresh and s.refresh.loading) then
+    if draft then
+      editor.place(draft)
+    end
     return
   end
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(review.tab)) do
@@ -186,29 +210,78 @@ local function draw_comments(review)
     local kind = vim.bo[buf].buftype
     if side and (kind == "nofile" or kind == "nowrite") then
       api.nvim_buf_clear_namespace(buf, comment_ns, 0, -1)
-      local lines = review.markers[side][file[side .. "_path"]] or {}
       local width = api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff
-      for line, threads in pairs(lines) do
+      local function boxes_for(box_side)
+        local threads = review.markers[box_side][file[box_side .. "_path"]] or {}
+        local here = draft and draft.file == file and draft.side == box_side
+        if here and not threads[draft.line] then
+          threads = vim.tbl_extend("keep", threads, { [draft.line] = {} })
+        end
+        local boxes, offset, box_width = {}, nil, nil
+        for line, at_line in pairs(threads) do
+          local selected = here and draft.line == line and draft or nil
+          local box, body, cells = comment_box(at_line, width, selected)
+          boxes[line] = box
+          if selected then
+            offset, box_width = body, cells
+          end
+        end
+        return boxes, offset, box_width
+      end
+      local boxes, offset, box_width = boxes_for(side)
+      for line, box in pairs(boxes) do
         if line <= api.nvim_buf_line_count(buf) then
-          local box = comment_box(threads, width)
           if #box > 0 then
             api.nvim_buf_set_extmark(buf, comment_ns, line - 1, 0, { virt_lines = box })
           end
         end
       end
+      if offset then
+        draft.anchor = { win = win, line = draft.line, offset = offset, width = box_width }
+      end
       if s.layout == "inline" and side == "new" then
-        local old = review.markers.old[file.old_path] or {}
-        local boxes = {}
-        for line, threads in pairs(old) do
-          boxes[line] = comment_box(threads, width)
+        local old, old_offset, old_width = boxes_for("old")
+        require("codediff.ui.inline").annotate_deleted_lines(buf, old)
+        if old_offset then
+          -- CodeDiff draws each deleted block as virtual rows immediately above
+          -- its modified anchor. Count the deletion and comment rows after this
+          -- box to place the editor within that same block.
+          for _, change in ipairs(s.stored_diff_result and s.stored_diff_result.changes or {}) do
+            if
+              draft.line >= change.original.start_line and draft.line < change.original.end_line
+            then
+              local remaining = change.original.end_line - draft.line + #old[draft.line]
+              for line = draft.line + 1, change.original.end_line - 1 do
+                remaining = remaining + #(old[line] or {})
+              end
+              draft.anchor = {
+                win = win,
+                line = math.min(
+                  math.max(1, change.modified.start_line),
+                  api.nvim_buf_line_count(buf)
+                ),
+                offset = old_offset - remaining,
+                width = old_width,
+              }
+              break
+            end
+          end
         end
-        require("codediff.ui.inline").annotate_deleted_lines(buf, boxes)
       end
     end
   end
+  if draft and draft.win and not draft.placing then
+    draft.placing = true
+    vim.schedule(function()
+      draft.placing = false
+      if review.draft == draft then
+        editor.place(draft)
+      end
+    end)
+  end
 end
 
-local function load_threads(review, done)
+local function load_threads(review, done, finished)
   client.pages(review.ctx, review.endpoint .. "/discussions", function(err, threads)
     if err then
       notify(err, vim.log.levels.WARN)
@@ -216,25 +289,40 @@ local function load_threads(review, done)
       review.threads = threads
       index_threads(review)
       draw_comments(review)
-      if done and active(review) then
-        done()
-      end
+    end
+    if finished then
+      finished()
+    end
+    if not err and done and active(review) then
+      done()
     end
   end)
 end
 
-local function post(review, suffix, body, done)
+local function post(review, suffix, body, done, editing)
+  local method = editing and "PUT" or nil
+  local loaded = loading(editing and "Saving comment changes…" or "Submitting comment…")
   latest(review, function()
-    client.api(review.ctx, review.endpoint .. suffix, { body = body }, function(err)
-      done(not err)
-      if err then
-        notify(err, vim.log.levels.WARN)
-      else
-        notify("Comment posted")
-        load_threads(review)
+    client.api(
+      review.ctx,
+      review.endpoint .. suffix,
+      { body = body, method = method },
+      function(err)
+        if err then
+          loaded()
+          done(false)
+          notify(err, vim.log.levels.WARN)
+        else
+          load_threads(review, nil, function()
+            loaded()
+            done(true)
+            notify(editing and "Comment updated" or "Comment posted")
+          end)
+        end
       end
-    end)
+    )
   end, function()
+    loaded()
     done(false)
   end)
 end
@@ -319,10 +407,7 @@ local function thread_notes(thread)
   return type(thread.notes) == "table" and thread.notes or {}
 end
 
-local function remove_comment(review, threads, closed)
-  if not review.user_id then
-    return notify("Could not verify your GitLab identity", vim.log.levels.WARN)
-  end
+local function own_notes(review, threads)
   local items = {}
   for _, thread in ipairs(threads) do
     if type(thread.id) == "string" and thread.id ~= "" then
@@ -330,6 +415,7 @@ local function remove_comment(review, threads, closed)
         local id = note.id
         if
           not note.system
+          and review.user_id
           and type(note.author) == "table"
           and note.author.id == review.user_id
           and type(id) == "number"
@@ -341,6 +427,21 @@ local function remove_comment(review, threads, closed)
       end
     end
   end
+  return items
+end
+
+local function note_route(item)
+  return ("/discussions/%s/notes/%d"):format(
+    vim.uri_encode(item.thread.id, "rfc2396"),
+    item.note.id
+  )
+end
+
+local function remove_comment(review, threads, closed)
+  if not review.user_id then
+    return notify("Could not verify your GitLab identity", vim.log.levels.WARN)
+  end
+  local items = own_notes(review, threads)
   if #items == 0 then
     return notify("No comments of yours to remove here")
   end
@@ -362,21 +463,22 @@ local function remove_comment(review, threads, closed)
         return
       end
       review.removing = true
-      local route = ("%s/discussions/%s/notes/%d"):format(
-        review.endpoint,
-        vim.uri_encode(item.thread.id, "rfc2396"),
-        item.note.id
-      )
+      local loaded = loading("Removing comment…")
+      local route = review.endpoint .. note_route(item)
       client.api(review.ctx, route, { method = "DELETE" }, function(err)
-        review.removing = false
         if err then
+          loaded()
+          review.removing = false
           return notify(err, vim.log.levels.WARN)
         end
         if closed then
           closed()
         end
-        notify("Comment removed")
-        load_threads(review)
+        load_threads(review, nil, function()
+          loaded()
+          review.removing = false
+          notify("Comment removed")
+        end)
       end)
     end)
   end
@@ -451,6 +553,161 @@ local function position(review, file, side, line)
   })
 end
 
+local function threads_at_line(review, file, side, line)
+  return vim.tbl_filter(function(thread)
+    local first = thread_notes(thread)[1]
+    local pos = first and first.position
+    return client.same_refs(review.refs, pos)
+      and pos[side .. "_path"] == file[side .. "_path"]
+      and pos[side .. "_line"] == line
+  end, review.threads)
+end
+
+local function open_inline(review, file, side, line, item)
+  if not active(review) then
+    return
+  end
+  if review.draft then
+    local current = review.draft
+    if current.win and api.nvim_win_is_valid(current.win) and editor.config(current) then
+      api.nvim_set_current_win(current.win)
+    else
+      notify("Return to the line with your open comment draft")
+    end
+    return
+  end
+  local pos = position(review, file, side, line)
+  if item then
+    local root = thread_notes(item.thread)[1].position
+    if root.new_line then
+      side, line = "new", root.new_line
+    end
+  end
+  local body = item and text(item.note.body) or ""
+  local draft = {
+    file = file,
+    side = side,
+    line = line,
+    note = item and item.note,
+    height = math.max(3, math.min(6, #vim.split(body, "\n", { plain = true }))),
+  }
+  review.draft = draft
+  local function close()
+    if review.draft ~= draft or draft.saving then
+      return
+    end
+    review.draft = nil
+    if draft.win and api.nvim_win_is_valid(draft.win) then
+      if api.nvim_get_current_win() == draft.win then
+        vim.cmd.stopinsert()
+      end
+      api.nvim_win_close(draft.win, true)
+    end
+    if api.nvim_tabpage_is_valid(review.tab) then
+      draw_comments(review)
+    end
+  end
+  local function submit(value)
+    if draft.saving or not active(review) then
+      return
+    end
+    if value == "" then
+      return notify("Write a comment before submitting", vim.log.levels.WARN)
+    end
+    if item and value == vim.trim(body) then
+      return close()
+    end
+    vim.cmd.stopinsert()
+    draft.saving = item and "Saving…" or "Submitting…"
+    vim.bo[draft.buf].modifiable = false
+    draw_comments(review)
+    vim.schedule(function()
+      post(
+        review,
+        item and note_route(item) or "/discussions",
+        { body = value, position = not item and pos or nil },
+        function(sent)
+          draft.saving = nil
+          if sent then
+            close()
+          elseif api.nvim_buf_is_valid(draft.buf) then
+            vim.bo[draft.buf].modifiable = true
+            draw_comments(review)
+          else
+            close()
+          end
+        end,
+        item ~= nil
+      )
+    end)
+  end
+  index_threads(review)
+  draw_comments(review)
+  local anchor = draft.anchor
+  if anchor then
+    api.nvim_win_call(anchor.win, function()
+      api.nvim_win_set_cursor(anchor.win, { anchor.line, 0 })
+      vim.cmd("normal! zvzz")
+      if anchor.offset < 0 then
+        -- Reveal the heading and the deleted text too, not just enough filler
+        -- for the first editable row (notably for deletions above line one).
+        local reveal =
+          math.min(-anchor.offset + 5, math.max(1, api.nvim_win_get_height(anchor.win) - 5))
+        vim.cmd.normal({
+          args = { reveal .. vim.keycode("<C-y>") },
+          bang = true,
+        })
+      end
+    end)
+    vim.cmd.redraw()
+  end
+  if not editor.open(draft, body, submit, close) then
+    close()
+    notify(
+      side == "old" and "Show the removed line in the split diff to edit its comment"
+        or "Scroll the selected line into view to edit its comment",
+      vim.log.levels.WARN
+    )
+  end
+end
+
+local function edit_line(review, file, side, line, changed)
+  local loaded = loading("Checking comments on this line…")
+  local function read()
+    load_threads(review, function()
+      local items = own_notes(review, threads_at_line(review, file, side, line))
+      if #items > 1 then
+        choose(items, "Which of your comments do you want to edit?", function(item)
+          return ("#%d · %s"):format(item.note.id, picker.clip(one_line(item.note.body), 100))
+        end, function(item)
+          open_inline(review, file, side, line, item)
+        end)
+      elseif items[1] or changed then
+        open_inline(review, file, side, line, items[1])
+      else
+        notify(
+          "This line has no comment of yours to edit and is not a changed line",
+          vim.log.levels.WARN
+        )
+      end
+    end, loaded)
+  end
+  if review.user_id then
+    return read()
+  end
+  client.api(review.ctx, "user", { user = true }, function(err, user)
+    if err or not user.id or not active(review) then
+      loaded()
+      if active(review) then
+        notify("Could not verify your GitLab identity", vim.log.levels.WARN)
+      end
+      return
+    end
+    review.user_id = user.id
+    read()
+  end)
+end
+
 local function comment(review, removed)
   local s = lifecycle().get_session(review.tab)
   local selection = s and s.panel.data.current_selection
@@ -460,34 +717,31 @@ local function comment(review, removed)
   end
   local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   local side = diff_side(s, win, buf, file)
+  local line = api.nvim_win_get_cursor(win)[1]
   if removed then
+    if side == "old" and file.lines.old[line] == api.nvim_get_current_line() then
+      return edit_line(review, file, "old", line, true)
+    end
     local lines = vim.tbl_keys(file.lines.old)
     table.sort(lines)
     if #lines == 0 then
       return notify("GitLab did not supply removed lines for this file")
     end
-    return choose(lines, "Comment on a removed line", function(line)
-      return ("%d  − %s"):format(line, file.lines.old[line])
-    end, function(line)
+    if #lines == 1 then
+      return edit_line(review, file, "old", lines[1], true)
+    end
+    return choose(lines, "Comment on a removed line", function(old_line)
+      return ("%d  − %s"):format(old_line, file.lines.old[old_line])
+    end, function(old_line)
       if active(review) then
-        compose(
-          review,
-          "Comment on removed line",
-          "/discussions",
-          position(review, file, "old", line)
-        )
+        edit_line(review, file, "old", old_line, true)
       end
     end)
   end
   if not side then
     return notify("Put the cursor on a changed line in the diff", vim.log.levels.WARN)
   end
-  local line = api.nvim_win_get_cursor(win)[1]
-  local expected = file.lines[side][line]
-  if expected == nil or api.nvim_get_current_line() ~= expected then
-    return notify("This line is not a changed line in GitLab’s diff", vim.log.levels.WARN)
-  end
-  compose(review, "Comment on line " .. line, "/discussions", position(review, file, side, line))
+  edit_line(review, file, side, line, file.lines[side][line] == api.nvim_get_current_line())
 end
 
 local function remove_at_cursor(review)
@@ -495,9 +749,10 @@ local function remove_at_cursor(review)
   local panel = lifecycle().get_panel_view(review.tab)
   local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
   if panel and panel.bufnr == buf then
+    local loaded = loading("Looking for comments you can remove…")
     return load_threads(review, function()
       remove_comment(review, review.threads)
-    end)
+    end, loaded)
   end
   local selection = s and s.panel.data.current_selection
   local file = selection and review.files[selection.path]
@@ -506,16 +761,10 @@ local function remove_at_cursor(review)
     return notify("Open a changed file first", vim.log.levels.WARN)
   end
   local line = api.nvim_win_get_cursor(win)[1]
+  local loaded = loading("Looking for comments you can remove…")
   load_threads(review, function()
-    local threads = vim.tbl_filter(function(thread)
-      local first = thread_notes(thread)[1]
-      local pos = first and first.position
-      return client.same_refs(review.refs, pos)
-        and pos[side .. "_path"] == file[side .. "_path"]
-        and pos[side .. "_line"] == line
-    end, review.threads)
-    remove_comment(review, threads)
-  end)
+    remove_comment(review, threads_at_line(review, file, side, line))
+  end, loaded)
 end
 
 function M.approve(review)
@@ -707,6 +956,19 @@ local function bind(review)
     callback = function()
       if api.nvim_get_current_tabpage() == tab then
         vim.schedule(apply)
+      end
+    end,
+  })
+  api.nvim_create_autocmd("WinScrolled", {
+    group = group,
+    callback = function()
+      local draft = review.draft
+      if draft and draft.anchor and api.nvim_get_current_tabpage() == tab then
+        vim.schedule(function()
+          if review.draft == draft then
+            editor.place(draft)
+          end
+        end)
       end
     end,
   })

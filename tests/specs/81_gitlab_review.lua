@@ -362,6 +362,37 @@ lib.test("GitLab comment deletion sends DELETE and accepts a 204 without JSON", 
   screen:close()
 end)
 
+lib.test("GitLab comment edits send a PUT body to the exact note", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.system = function(args, opts, cb)
+      _G.update = { args = args, input = vim.json.decode(opts.stdin) }
+      cb({ code = 0, stdout = '{"id":91}' })
+    end
+    require('core.gitlab-client').api({ host = 'gitlab.invalid', project = 'team/project' },
+      'merge_requests/42/discussions/thread/notes/91', { method = 'PUT', body = { body = 'Edited' } },
+      function(err, note) _G.updated = err or note.id end)
+  ]])
+  h.wait(screen, function()
+    return screen:exec("return _G.updated == 91")
+  end, "the comment update did not finish")
+  lib.eq({
+    args = {
+      "glab",
+      "api",
+      "--hostname",
+      "gitlab.invalid",
+      "--method",
+      "PUT",
+      "--input",
+      "-",
+      "projects/team%2fproject/merge_requests/42/discussions/thread/notes/91",
+    },
+    input = { body = "Edited" },
+  }, screen:exec("return _G.update"))
+  screen:close()
+end)
+
 for _, code in ipairs({ "401", "403", "404", "500", "network" }) do
   local status = code
   lib.test("GitLab MR picker distinguishes authentication from " .. status .. " errors", function()
@@ -491,7 +522,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     local base, head = ...
     local client = require('core.gitlab-client')
     client.available = function() return true end
-    _G.sent, _G.choices, _G.deletes, _G.confirms = {}, {}, {}, {}
+    _G.sent, _G.choices, _G.deletes, _G.confirms, _G.edits = {}, {}, {}, {}, {}
     _G.progress, _G.hidden = {}, {}
     Snacks.notifier.notify = function(msg, _, opts)
       if opts.timeout == false then
@@ -512,9 +543,28 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
         assert(path == 'merge_requests/42/discussions/posted/notes/103', path)
         _G.deletes[#_G.deletes + 1] = path
         done(nil, {})
+      elseif opts and opts.method == 'PUT' then
+        assert(path == 'merge_requests/42/discussions/thread-42/notes/102'
+          or path == 'merge_requests/42/discussions/own-old/notes/105', path)
+        _G.edits[path] = opts.body
+        if _G.hold_save then
+          _G.release_save = function()
+            _G.hold_save = nil
+            done(nil, {})
+          end
+        else
+          done(nil, {})
+        end
       elseif opts and opts.body then
         table.insert(_G.sent, { path = path, body = opts.body })
-        done(nil, {})
+        if _G.hold_post then
+          _G.release_post = function()
+            _G.hold_post = nil
+            done(nil, {})
+          end
+        else
+          done(nil, {})
+        end
       elseif path == 'user' then
         done(nil, { id = 11 })
       elseif path:match('/approvals$') then
@@ -535,7 +585,8 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
         local threads = { { id = 'thread-42', notes = {
           { id = 101, author = { id = 12, name = 'Grace' }, body = 'Can you explain this?',
             position = vim.tbl_extend('force', _G.refs, { old_path = 'a.txt', new_path = 'a.txt', new_line = 1 }) },
-          { id = 102, author = { id = 11, name = 'Me' }, body = 'My earlier reply' },
+          { id = 102, author = { id = 11, name = 'Me' },
+            body = (_G.edits['merge_requests/42/discussions/thread-42/notes/102'] or {}).body or 'My earlier reply' },
         } }, { id = 'old-thread', notes = {
           { id = 104, author = { id = 13, name = 'Another reviewer' }, body = 'Comment on the removed line',
             position = vim.tbl_extend('force', _G.refs, { old_path = 'a.txt', new_path = 'a.txt', old_line = 1 }) },
@@ -546,7 +597,21 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
             { id = 103, author = { id = 11, name = 'Me' }, body = posted.body, position = posted.position },
           } }
         end
-        done(nil, threads)
+        if _G.sent[3] then
+          local posted = _G.sent[3].body
+          threads[#threads + 1] = { id = 'own-old', notes = {
+            { id = 105, author = { id = 11, name = 'Me' }, position = posted.position,
+              body = (_G.edits['merge_requests/42/discussions/own-old/notes/105'] or {}).body or posted.body },
+          } }
+        end
+        if _G.hold_lookup then
+          _G.release_lookup = function()
+            _G.hold_lookup = nil
+            done(nil, threads)
+          end
+        else
+          done(nil, threads)
+        end
       end
     end
     client.login = function(ctx, done)
@@ -556,10 +621,6 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     end
     vim.ui.select = function(items, opts, done)
       _G.choices[#_G.choices + 1] = opts.format_item(items[1])
-      if opts.prompt == 'Remove one of your GitLab comments' then
-        _G.remove_options = vim.tbl_map(opts.format_item, items)
-        return done(items[2])
-      end
       done(not _G.cancel_picker and items[1] or nil)
     end
     vim.fn.confirm = function(prompt)
@@ -681,13 +742,51 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   )
   screen:exec("vim.api.nvim_win_set_cursor(0, { 1, 0 })")
   screen:input("c")
+  local in_draft = "return vim.bo.filetype == 'gitlab-review-comment' and vim.fn.mode() == 'i'"
   h.wait(screen, function()
-    return screen:exec("return vim.bo.buftype == 'nofile' and vim.fn.mode() == 'i'")
+    return screen:exec(in_draft)
   end, "c did not open the comment editor")
+  lib.eq("My earlier reply", screen:exec("return vim.api.nvim_get_current_line()"))
+  local heading_row = h.find_on_screen(screen, "Me (editing)")
+  local draft_row = h.find_on_screen(screen, "My earlier reply")
+  lib.ok(heading_row and draft_row, h.snapshot(screen))
+  lib.eq(heading_row + 1, draft_row, "the editable text should be inside the existing comment box")
+  screen:exec("_G.hold_save = true")
+  screen:input(" updated<C-CR>")
+  h.wait(screen, function()
+    return screen:exec([[
+      return _G.release_save ~= nil and vim.bo.filetype == 'gitlab-review-comment'
+        and not vim.bo.modifiable and _G.progress[#_G.progress] == 'Saving comment changes…'
+        and not _G.hidden[#_G.progress]
+    ]])
+  end, "editing did not show loading until the PUT finished")
+  lib.eq(
+    { body = "My earlier reply updated" },
+    screen:exec([[
+    return _G.edits['merge_requests/42/discussions/thread-42/notes/102']
+  ]])
+  )
+  screen:exec("_G.release_save()")
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "My earlier reply updated") ~= nil
+      and screen:exec("return vim.bo.filetype ~= 'gitlab-review-comment'")
+  end, "updated note did not replace the inline editor")
+  screen:exec("vim.api.nvim_win_set_cursor(0, { 2, 0 })")
+  screen:input("c")
+  h.wait(screen, function()
+    return screen:exec(in_draft)
+  end, "c did not open an inline draft on a line without a comment")
+  lib.eq("", screen:exec("return vim.api.nvim_get_current_line()"))
+  screen:exec("_G.hold_post = true")
   screen:input("Looks good<C-CR>")
   h.wait(screen, function()
-    return screen:exec("return #_G.sent == 1")
-  end, "comment was not posted to the mocked API")
+    return screen:exec([[
+      return _G.release_post ~= nil and vim.bo.filetype == 'gitlab-review-comment'
+        and not vim.bo.modifiable and _G.progress[#_G.progress] == 'Submitting comment…'
+        and not _G.hidden[#_G.progress]
+    ]])
+  end, "the new inline draft did not show loading during submission")
+  screen:exec("_G.release_post()")
   lib.eq({
     body = "Looks good",
     position = {
@@ -697,7 +796,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       position_type = "text",
       old_path = "a.txt",
       new_path = "a.txt",
-      new_line = 1,
+      new_line = 2,
     },
   }, screen:exec("return _G.sent[1].body"))
   h.wait(screen, function()
@@ -705,17 +804,26 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       and screen:exec("return vim.bo.buftype == 'nofile' and not vim.bo.modifiable")
   end, "the newly posted comment did not appear inline")
   lib.eq({}, screen:exec("return _G.confirms"), "adding a comment must not ask for confirmation")
-  local function removal_prompt()
+  local function removal_prompt(delayed)
+    screen:exec("vim.api.nvim_win_set_cursor(0, { 2, 0 })")
+    if delayed then
+      screen:exec("_G.hold_lookup = true")
+    end
     screen:input("r")
+    if delayed then
+      h.wait(screen, function()
+        return screen:exec([[
+          return _G.release_lookup ~= nil and _G.progress[#_G.progress] == 'Looking for comments you can remove…'
+            and not _G.hidden[#_G.progress]
+        ]])
+      end, "removal did not show loading while waiting for the discussion list")
+      screen:exec("_G.release_lookup()")
+    end
     h.wait(screen, function()
       return h.find_on_screen(screen, "Remove your comment #103 from !42?") ~= nil
     end, "r did not open the selected comment's removal popup")
   end
-  removal_prompt()
-  lib.eq(
-    { "#102 · My earlier reply", "#103 · Looks good" },
-    screen:exec("return _G.remove_options")
-  )
+  removal_prompt(true)
   screen:input("n")
   h.wait(screen, function()
     return screen:exec([[
@@ -747,7 +855,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   end, "reply did not target the existing discussion")
   screen:input("C")
   h.wait(screen, function()
-    return screen:exec("return vim.bo.modifiable and vim.fn.mode() == 'i'")
+    return screen:exec(in_draft)
   end, "C did not open the editor for the removed line")
   screen:input("Removed line note<C-CR>")
   h.wait(screen, function()
@@ -757,6 +865,22 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     ]])
   end, "the removed-line comment did not post")
   lib.eq(1, screen:exec("return _G.sent[3].body.position.old_line"))
+  screen:input("C")
+  h.wait(screen, function()
+    return screen:exec(in_draft)
+  end, "C did not reopen the comment on the removed line")
+  lib.eq("Removed line note", screen:exec("return vim.api.nvim_get_current_line()"))
+  local removed_heading = h.find_on_screen(screen, "Me (editing)")
+  local removed_body = h.find_on_screen(screen, "Removed line note")
+  lib.ok(removed_heading and removed_body, h.snapshot(screen))
+  lib.eq(removed_heading + 1, removed_body, "the removed-line editor must occupy the note's rows")
+  screen:input(" updated<C-CR>")
+  h.wait(screen, function()
+    return screen:exec([[
+      local edit = _G.edits['merge_requests/42/discussions/own-old/notes/105']
+      return edit and edit.body == 'Removed line note updated' and vim.bo.filetype ~= 'gitlab-review-comment'
+    ]])
+  end, "C did not save the edit to the original removed-line comment")
   lib.eq(
     {},
     screen:exec("return _G.confirms"),
