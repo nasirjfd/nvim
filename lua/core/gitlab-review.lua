@@ -562,12 +562,49 @@ local function discussions(review)
   load_threads(review, show)
 end
 
-local function position(review, file, side, line)
+local function position(review, s, file, side, line)
+  local other = side == "old" and "new" or "old"
+  local paired = file.lines.context[side][line]
+  if not paired and not (file.new_file or file.deleted_file or file.lines[side][line]) then
+    -- GitLab only sends a few context rows per hunk. Translate the rest using
+    -- the full base/head diff already loaded by CodeDiff. Its ranges are
+    -- one-based and half-open, including empty ranges for insertions/deletions.
+    local from, to =
+      side == "old" and "original" or "modified", side == "old" and "modified" or "original"
+    local offset = 0
+    local changed = false
+    for _, hunk in ipairs(s.stored_diff_result and s.stored_diff_result.changes or {}) do
+      local a, b = hunk[from], hunk[to]
+      if line < a.start_line then
+        break
+      elseif line < a.end_line then
+        changed = true
+        break
+      end
+      offset = b.end_line - a.end_line
+    end
+    if not changed then
+      local own_buf, other_buf = s[from .. "_bufnr"], s[to .. "_bufnr"]
+      local candidate = line + offset
+      if
+        own_buf
+        and other_buf
+        and candidate > 0
+        and api.nvim_buf_is_loaded(own_buf)
+        and api.nvim_buf_is_loaded(other_buf)
+        and api.nvim_buf_get_lines(own_buf, line - 1, line, false)[1]
+          == api.nvim_buf_get_lines(other_buf, candidate - 1, candidate, false)[1]
+      then
+        paired = candidate
+      end
+    end
+  end
   return vim.tbl_extend("force", review.refs, {
     position_type = "text",
     old_path = file.old_path,
     new_path = file.new_path,
     [side .. "_line"] = line,
+    [other .. "_line"] = paired,
   })
 end
 
@@ -581,7 +618,7 @@ local function threads_at_line(review, file, side, line)
   end, review.threads)
 end
 
-local function open_inline(review, file, side, line, item)
+local function open_inline(review, file, side, line, pos, item)
   if not active(review) then
     return
   end
@@ -594,7 +631,6 @@ local function open_inline(review, file, side, line, item)
     end
     return
   end
-  local pos = position(review, file, side, line)
   if item then
     local root = thread_notes(item.thread)[1].position
     if root.new_line then
@@ -689,41 +725,19 @@ local function open_inline(review, file, side, line, item)
   end
 end
 
-local function edit_line(review, file, side, line, changed)
-  local loaded = loading("Checking comments on this line…")
-  local function read()
-    load_threads(review, function()
-      local items = own_notes(review, threads_at_line(review, file, side, line))
-      if #items > 1 then
-        choose(items, "Which of your comments do you want to edit?", function(item)
-          return ("#%d · %s"):format(item.note.id, picker.clip(one_line(item.note.body), 100))
-        end, function(item)
-          open_inline(review, file, side, line, item)
-        end)
-      elseif items[1] or changed then
-        open_inline(review, file, side, line, items[1])
-      else
-        notify(
-          "This line has no comment of yours to edit and is not a changed line",
-          vim.log.levels.WARN
-        )
-      end
-    end, loaded)
+local function edit_line(review, s, file, side, line)
+  -- The review already loads discussions and the user's identity in the
+  -- background. A new draft does not have to wait for either network request.
+  local items = own_notes(review, threads_at_line(review, file, side, line))
+  local pos = position(review, s, file, side, line)
+  if #items > 1 then
+    return choose(items, "Which of your comments do you want to edit?", function(item)
+      return ("#%d · %s"):format(item.note.id, picker.clip(one_line(item.note.body), 100))
+    end, function(item)
+      open_inline(review, file, side, line, pos, item)
+    end)
   end
-  if review.user_id then
-    return read()
-  end
-  client.api(review.ctx, "user", { user = true }, function(err, user)
-    if err or not user.id or not active(review) then
-      loaded()
-      if active(review) then
-        notify("Could not verify your GitLab identity", vim.log.levels.WARN)
-      end
-      return
-    end
-    review.user_id = user.id
-    read()
-  end)
+  open_inline(review, file, side, line, pos, items[1])
 end
 
 local function comment(review, removed)
@@ -738,7 +752,7 @@ local function comment(review, removed)
   local line = api.nvim_win_get_cursor(win)[1]
   if removed then
     if side == "old" and file.lines.old[line] == api.nvim_get_current_line() then
-      return edit_line(review, file, "old", line, true)
+      return edit_line(review, s, file, "old", line)
     end
     local lines = vim.tbl_keys(file.lines.old)
     table.sort(lines)
@@ -746,20 +760,20 @@ local function comment(review, removed)
       return notify("GitLab did not supply removed lines for this file")
     end
     if #lines == 1 then
-      return edit_line(review, file, "old", lines[1], true)
+      return edit_line(review, s, file, "old", lines[1])
     end
     return choose(lines, "Comment on a removed line", function(old_line)
       return ("%d  − %s"):format(old_line, file.lines.old[old_line])
     end, function(old_line)
       if active(review) then
-        edit_line(review, file, "old", old_line, true)
+        edit_line(review, s, file, "old", old_line)
       end
     end)
   end
   if not side then
-    return notify("Put the cursor on a changed line in the diff", vim.log.levels.WARN)
+    return notify("Put the cursor on a file line in the diff", vim.log.levels.WARN)
   end
-  edit_line(review, file, side, line, file.lines[side][line] == api.nvim_get_current_line())
+  edit_line(review, s, file, side, line)
 end
 
 local function remove_at_cursor(review)
@@ -910,7 +924,7 @@ local function bind(review)
     function()
       comment(review, false)
     end,
-    "Comment on the changed line",
+    "Comment on the current line",
   }
   local help = {
     function()

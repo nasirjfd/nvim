@@ -305,9 +305,10 @@ function M.ensure_objects(ctx, iid, refs, done)
   end)
 end
 
--- Index only the changed lines GitLab actually returned (not context or omitted files).
+-- Index the changed lines and the explicit old/new pairs GitLab returned.
 function M.lines(patch)
   local old, new, before, after = {}, {}, nil, nil
+  local context = { old = {}, new = {} }
   for line in (patch or ""):gmatch("[^\n]+") do
     local a, b = line:match("^@@ %-(%d+)[^ ]* %+(%d+)[^ ]* @@")
     if a then
@@ -319,11 +320,12 @@ function M.lines(patch)
       elseif marker == "-" then
         old[before], before = line:sub(2), before + 1
       elseif marker == " " then
+        context.old[before], context.new[after] = after, before
         before, after = before + 1, after + 1
       end
     end
   end
-  return { old = old, new = new }
+  return { old = old, new = new, context = context }
 end
 
 return M

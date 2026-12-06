@@ -487,10 +487,10 @@ lib.test("GitLab MR review parses GitLab hunk coordinates, including empty chang
       "+extra",
       "\\ No newline at end of file",
     }, "\n"))
-    return { lines.old[12], lines.old[40], lines.new[15], lines.new[45], lines.new[46],
-      lines.old[11] == nil and lines.new[14] == nil }
+     return { lines.old[12], lines.old[40], lines.new[15], lines.new[45], lines.new[46],
+       lines.old[11] == nil and lines.new[14] == nil, lines.context.old[11], lines.context.new[16] }
   ]=])
-  lib.eq({ "", "before", "", "after", "extra", true }, result)
+  lib.eq({ "", "before", "", "after", "extra", true, 14, 13 }, result)
   screen:close()
 end)
 
@@ -534,10 +534,13 @@ lib.test("GitLab MR picker keeps wide and short rows in aligned columns", functi
 end)
 
 lib.test("GitLab MR review uses the server file list and rejects a stale approval", function()
-  local dir = h.repo({ ["a.txt"] = { "old", "member()", "member definition" } })
+  local dir = h.repo({ ["a.txt"] = { "old", "member()", "member definition", "outside the hunk" } })
   local base = vim.trim(h.git(dir, "rev-parse", "HEAD"))
   h.git(dir, "checkout", "-qb", "feature")
-  h.write(dir .. "/a.txt", { "new", "inserted", "member()", "member definition" })
+  h.write(
+    dir .. "/a.txt",
+    { "new", "inserted", "member()", "member definition", "outside the hunk" }
+  )
   h.write(dir .. "/not-in-server-diff.txt", { "not shown" })
   h.git(dir, "add", ".")
   h.git(dir, "commit", "-qm", "MR changes")
@@ -611,6 +614,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
         done(nil, { { old_path = 'a.txt', new_path = 'a.txt', diff = '@@ -1,3 +1,4 @@\n-old\n+new\n+inserted\n member()\n member definition\n' } })
       else
         assert(path:match('/discussions$'), path)
+        _G.discussion_reads = (_G.discussion_reads or 0) + 1
         local threads = { { id = 'thread-42', notes = {
           { id = 101, author = { id = 12, name = 'Grace' }, body = 'Can you explain this?',
             position = vim.tbl_extend('force', _G.refs, { old_path = 'a.txt', new_path = 'a.txt', new_line = 1 }) },
@@ -631,6 +635,12 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
           threads[#threads + 1] = { id = 'own-old', notes = {
             { id = 105, author = { id = 11, name = 'Me' }, position = posted.position,
               body = (_G.edits['merge_requests/42/discussions/own-old/notes/105'] or {}).body or posted.body },
+          } }
+        end
+        for i = 6, #_G.sent do
+          local posted = _G.sent[i].body
+          threads[#threads + 1] = { id = 'context-' .. i, notes = {
+            { id = 100 + i, author = { id = 11, name = 'Me' }, position = posted.position, body = posted.body },
           } }
         end
         if _G.hold_lookup then
@@ -700,7 +710,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       return lines:find('Approve or revoke approval for this merge request', 1, true)
         and lines:find('Open this merge request in the browser', 1, true)
         and lines:find('Refresh this merge request', 1, true)
-        and lines:find('Comment on the changed line', 1, true)
+        and lines:find('Comment on the current line', 1, true)
         and lines:find('Comment on a removed line', 1, true)
         and lines:find('Remove one of your comments', 1, true)
         and not lines:find('Next hunk', 1, true)
@@ -1024,6 +1034,30 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       and h.find_on_screen(screen, " Approve ") ~= nil
       and h.find_on_screen(screen, "Approved") == nil
   end, "successful revocation did not restore the Approve button")
+  for i, example in ipairs({
+    { line = 3, old = 2, text = "Context inside the hunk" },
+    { line = 5, old = 4, text = "Context beyond the hunk" },
+  }) do
+    local reads = screen:exec("return _G.discussion_reads")
+    screen:exec(
+      "local line = ...; _G.hold_lookup = true; vim.api.nvim_win_set_cursor(0, { line, 0 })",
+      { example.line }
+    )
+    screen:input("c")
+    h.wait(screen, function()
+      return screen:exec(in_draft)
+    end, "c waited for a network request before opening an unchanged line")
+    lib.eq(reads, screen:exec("return _G.discussion_reads"))
+    screen:exec("_G.hold_lookup = nil")
+    screen:input(example.text .. "<C-CR>")
+    h.wait(screen, function()
+      return screen:exec("return vim.bo.filetype ~= 'gitlab-review-comment'")
+        and h.find_on_screen(screen, example.text) ~= nil
+    end, "the context comment did not appear under its line")
+    local pos = screen:exec("local i = ...; return _G.sent[i].body.position", { i + 5 })
+    lib.eq(example.old, pos.old_line)
+    lib.eq(example.line, pos.new_line)
+  end
   screen:exec("_G.cancel_picker = true")
   screen:input("<Esc>")
   h.wait(screen, function()
