@@ -878,7 +878,9 @@ local function bind(review)
       require("codediff.ui.view.actions.panes").focus_explorer({ tabpage = tab })
     elseif life.close(tab) and api.nvim_win_is_valid(review.origin) then
       api.nvim_set_current_win(review.origin)
-      M.pick(review.ctx, review.origin)
+      if not review.from_graph then
+        M.pick(review.ctx, review.origin)
+      end
     end
   end
   local actions = {
@@ -915,7 +917,12 @@ local function bind(review)
     },
     ["gR"] = {
       function()
-        M.open_mr(review.ctx, review.origin, review.mr, tab)
+        M.open_mr(
+          review.ctx,
+          review.origin,
+          review.mr,
+          { replacement = tab, from_graph = review.from_graph }
+        )
       end,
       "Refresh this merge request",
     },
@@ -1056,7 +1063,7 @@ local function bind(review)
   apply()
 end
 
-local function show_review(ctx, origin, mr, diffs, replacement)
+local function show_review(ctx, origin, mr, diffs, opts)
   local changed, files = {}, {}
   for _, file in ipairs(diffs) do
     if type(file.old_path) == "string" and type(file.new_path) == "string" then
@@ -1074,7 +1081,7 @@ local function show_review(ctx, origin, mr, diffs, replacement)
   if #changed == 0 then
     return notify("GitLab returned no changed files for this MR")
   end
-  if replacement and not lifecycle().close(replacement) then
+  if opts.replacement and not lifecycle().close(opts.replacement) then
     return
   end
   local refs = mr.diff_refs
@@ -1098,6 +1105,7 @@ local function show_review(ctx, origin, mr, diffs, replacement)
   local review = {
     ctx = ctx,
     origin = origin,
+    from_graph = opts.from_graph,
     mr = mr,
     refs = refs,
     endpoint = endpoint(mr.iid),
@@ -1124,32 +1132,47 @@ local function show_review(ctx, origin, mr, diffs, replacement)
   end)
 end
 
-function M.open_mr(ctx, origin, item, replacement)
+function M.open_mr(ctx, origin, item, opts)
   if type(item.iid) ~= "number" or item.iid < 1 or item.iid % 1 ~= 0 then
     return
   end
+  opts = opts or {}
   local start = api.nvim_get_current_tabpage()
   local loaded = loading(("Loading merge request !%d…"):format(item.iid))
   local function current()
-    return api.nvim_win_is_valid(origin) and api.nvim_get_current_tabpage() == start
+    return api.nvim_win_is_valid(origin)
+      and api.nvim_get_current_tabpage() == start
+      and (not opts.current or opts.current())
   end
   local path = endpoint(item.iid)
-  client.api(ctx, path, nil, function(err, mr)
-    if err then
+  client.api(ctx, path, nil, function(err, mr, status)
+    if not current() then
+      return loaded()
+    elseif err then
       loaded()
+      if opts.from_graph and status == "401" then
+        return notify(
+          "Sign in to GitLab with m in Source Control, then retry gm",
+          vim.log.levels.WARN
+        )
+      end
       return notify(err, vim.log.levels.WARN)
     elseif not client.valid_refs(mr.diff_refs) then
       loaded()
       return notify("GitLab has not prepared the MR diff yet", vim.log.levels.WARN)
     end
     client.pages(ctx, path .. "/diffs", function(diff_err, diffs)
-      if diff_err then
+      if not current() then
+        return loaded()
+      elseif diff_err then
         loaded()
         return notify(diff_err, vim.log.levels.WARN)
       end
       -- The list endpoint follows the current version. Reject a push during pagination.
       client.api(ctx, path, nil, function(check_err, current_mr)
-        if check_err then
+        if not current() then
+          return loaded()
+        elseif check_err then
           loaded()
           return notify(check_err, vim.log.levels.WARN)
         elseif not client.same_refs(mr.diff_refs, current_mr.diff_refs) then
@@ -1161,15 +1184,180 @@ function M.open_mr(ctx, origin, item, replacement)
         end
         client.ensure_objects(ctx, item.iid, mr.diff_refs, function(fetch_err)
           loaded()
-          if fetch_err then
+          if not current() then
+            return
+          elseif fetch_err then
             notify(fetch_err, vim.log.levels.WARN)
-          elseif current() then
-            show_review(ctx, origin, current_mr, diffs, replacement)
+          else
+            show_review(ctx, origin, current_mr, diffs, opts)
           end
         end)
       end)
     end)
   end)
+end
+
+local function referenced_mr(ctx, reference)
+  local project, iid = reference:match("^([%w_.%/-]+)!(%d+)$")
+  if not iid then
+    local host
+    host, project, iid =
+      reference:match("^https://([%w.%-]+)/([%w_.%/-]+)/%-/merge_requests/(%d+)$")
+    if host and host:lower() ~= ctx.host:lower() then
+      return
+    end
+  end
+  if not iid then
+    iid, project = reference:match("^!(%d+)$"), ctx.project
+  end
+  iid = tonumber(iid)
+  if not iid or iid < 1 or not project or not project:find("/", 1, true) then
+    return
+  end
+  for _, part in ipairs(vim.split(project, "/", { plain = true })) do
+    if part == "" or part == "." or part == ".." then
+      return
+    end
+  end
+  return { iid = iid, project = project }
+end
+
+local function message_mr(ctx, message)
+  -- The GitLab-generated merge/squash footer is more specific than commit
+  -- membership: a commit can belong to several unrelated merge requests.
+  for _, line in ipairs(vim.split(message, "\n", { plain = true })) do
+    local reference = line:match("^%s*[Ss]ee merge request%s+(%S+)%s*$")
+    if reference then
+      local item = referenced_mr(ctx, reference)
+      if item then
+        return item
+      end
+    end
+  end
+  local subject = message:match("^[^\n]+") or ""
+  local item = referenced_mr(ctx, subject:match("%((!%d+)%)%s*$") or "")
+  if item then
+    return item
+  end
+  for link in message:gmatch("https://[%w.%-]+/[%w_.%/-]+/%-/merge_requests/%d+%f[^%w/]") do
+    local ref = referenced_mr(ctx, link)
+    if ref then
+      if item and (item.project ~= ref.project or item.iid ~= ref.iid) then
+        return
+      end
+      item = ref
+    end
+  end
+  return item
+end
+
+function M.from_graph()
+  local graph_ui = require("codediff.ui.graph")
+  local graph = graph_ui.get()
+  if not graph or not api.nvim_win_is_valid(graph.winid) then
+    return
+  end
+  local origin, root = api.nvim_get_current_win(), graph.root
+  local function selected()
+    if graph.details and origin == graph.details.winid and graph.details.commit then
+      return graph.details.commit
+    end
+    return graph_ui.commit_at(graph, api.nvim_win_get_cursor(graph.winid)[1])
+  end
+  local commit = selected()
+  local hash = commit and commit.hash
+  if not hash or not hash:match("^%x+$") or (#hash ~= 40 and #hash ~= 64) then
+    return notify("Select a commit in the Git Graph", vim.log.levels.WARN)
+  end
+  if not client.available() then
+    return notify("Install the GitLab CLI: brew install glab", vim.log.levels.WARN)
+  end
+  local loaded = loading(("Looking up merge request for %s…"):format(hash:sub(1, 8)))
+  local function current()
+    if
+      graph_ui.get() ~= graph
+      or graph.root ~= root
+      or not api.nvim_win_is_valid(graph.winid)
+      or api.nvim_get_current_win() ~= origin
+    then
+      return false
+    end
+    local now = selected()
+    return now and now.hash == hash
+  end
+  local ctx, err = client.context(root)
+  if not ctx then
+    loaded()
+    return notify(err, vim.log.levels.WARN)
+  end
+  local function open(item)
+    if current() then
+      local project = vim.tbl_extend("force", ctx, { project = item.project })
+      M.open_mr(project, origin, item, { from_graph = true, current = current })
+    end
+  end
+  local function lookup(message)
+    if not current() then
+      return loaded()
+    end
+    local item = message_mr(ctx, message)
+    if item then
+      loaded()
+      return open(item)
+    end
+    client.pages(
+      ctx,
+      "repository/commits/" .. hash .. "/merge_requests",
+      function(api_err, items, status)
+        loaded()
+        if not current() then
+          return
+        elseif api_err then
+          return notify(
+            status == "401" and "Sign in to GitLab with m in Source Control, then retry gm"
+              or api_err,
+            vim.log.levels.WARN
+          )
+        end
+        local matches, seen = {}, {}
+        for _, mr in ipairs(items) do
+          local ref = referenced_mr(ctx, text(mr.web_url))
+          if not ref and not mr.web_url and type(mr.iid) == "number" then
+            ref = referenced_mr(ctx, ("!%d"):format(mr.iid))
+          end
+          if ref then
+            local key = ref.project .. "!" .. ref.iid
+            if not seen[key] then
+              seen[key] = true
+              ref.label = key .. " · " .. one_line(mr.title)
+              matches[#matches + 1] = ref
+            end
+          end
+        end
+        if #matches == 0 then
+          notify("GitLab has no merge request for commit " .. hash:sub(1, 8))
+        elseif #matches == 1 then
+          open(matches[1])
+        else
+          choose(matches, "Merge requests for " .. hash:sub(1, 8), function(match)
+            return match.label
+          end, open)
+        end
+      end
+    )
+  end
+  local cached = graph.details_cache and graph.details_cache[hash]
+  if cached and type(cached.message) == "string" then
+    return lookup(cached.message)
+  end
+  vim.system(
+    { "git", "show", "-s", "--format=%B", "--no-show-signature", hash, "--" },
+    { cwd = root, text = true, timeout = 10000 },
+    vim.schedule_wrap(function(result)
+      -- A missing local message does not prevent GitLab from resolving the commit.
+      lookup(result.code == 0 and text(result.stdout) or "")
+    end)
+  )
 end
 
 function M.pick(ctx, origin)

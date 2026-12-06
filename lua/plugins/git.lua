@@ -341,6 +341,21 @@ return {
 
       vim.api.nvim_create_autocmd("FileType", {
         group = group,
+        pattern = { "codediff-graph", "codediff-graph-details" },
+        callback = function(args)
+          vim.keymap.set("n", "gm", function()
+            require("core.gitlab-review").from_graph()
+          end, {
+            buffer = args.buf,
+            desc = "Open the selected commit's GitLab merge request",
+            silent = true,
+            nowait = true,
+          })
+        end,
+      })
+
+      vim.api.nvim_create_autocmd("FileType", {
+        group = group,
         pattern = { "codediff-explorer", "codediff-history" },
         callback = function(args)
           if args.match == "codediff-explorer" then
