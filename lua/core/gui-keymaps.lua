@@ -336,14 +336,39 @@ map("i", "<D-z>", "<C-o>u", { desc = "Undo" })
 map("n", "<D-S-z>", undo_or_redo(true), { desc = "Redo" })
 map("i", "<D-S-z>", "<C-o><C-r>", { desc = "Redo" })
 
--- Unhandled Cmd keys otherwise insert their printable notation (e.g. <D-e>). Filter after
--- mappings, so existing, lazy-loaded and buffer-local shortcuts still run normally. Unlike
+-- Unhandled modified keys otherwise insert notation (e.g. <D-e>) or lose their modifier.
+-- Keep native Ctrl navigation; ordinary control bytes are handled at insertion below so
+-- native commands (completion, word deletion, register input, etc.) still execute.
+local ctrl_navigation = {}
+for _, key in ipairs({ "Left", "Right", "Up", "Down", "Home", "End", "PageUp", "PageDown" }) do
+  ctrl_navigation[vim.keycode("<C-" .. key .. ">")] = true
+end
+-- Filter after mappings, so existing, lazy-loaded and buffer-local shortcuts run normally. Unlike
 -- enumerating <Nop> mappings, this covers every character and modifier combination.
 vim.on_key(function(key)
-  if vim.api.nvim_get_mode().mode:sub(1, 1) == "i" and vim.fn.keytrans(key):match("^<[^>]*D%-") then
+  if vim.api.nvim_get_mode().mode:sub(1, 1) ~= "i" then
+    return
+  end
+  local name = vim.fn.keytrans(key)
+  if
+    name:match("^<[^>]*D%-")
+    or (key:byte() == 0x80 and name:match("^<[^>]*C%-") and not ctrl_navigation[key])
+  then
     return ""
   end
 end, vim.api.nvim_create_namespace("IgnoreUnhandledInsertCmd"))
+
+-- Ctrl+Z and other unhandled control bytes fall through Insert mode as actual buffer
+-- characters (displayed as ^Z, etc.). Reject only those insertions, not the Ctrl commands
+-- themselves. Never rewrite existing text or pasted content.
+vim.api.nvim_create_autocmd("InsertCharPre", {
+  group = vim.api.nvim_create_augroup("IgnoreInsertedControlCharacters", { clear = true }),
+  callback = function()
+    if vim.v.char:find("[%z\1-\8\11\12\14-\31\127]") then
+      vim.v.char = ""
+    end
+  end,
+})
 
 -- ════════════════════════════════════════════════════════════════════════════
 -- Keep these last. <Esc><BS> below starts with <Esc>, so a lone <Esc> would wait for a possible

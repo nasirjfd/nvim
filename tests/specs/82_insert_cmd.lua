@@ -9,6 +9,59 @@ local function insert(screen, keys)
   screen:input(keys)
 end
 
+t.test("insert Ctrl: unhandled keys never insert control characters or notation", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec("vim.cmd('enew')")
+  insert(screen, "before<C-z><C-b><C-1><C-.><C-S-z>after<Esc>")
+  h.wait(screen, function()
+    return screen:exec("return vim.api.nvim_get_mode().mode == 'n'")
+  end, "Unhandled Ctrl keys interrupted insertion")
+  t.eq({ "beforeafter" }, screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+end)
+
+t.test("insert Ctrl: assigned mappings and native editing still work", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.cmd('enew')
+    vim.bo.expandtab = false
+    vim.keymap.set('i', '<C-z>', 'GLOBAL')
+    vim.keymap.set('i', '<C-b>', 'LOCAL', { buffer = 0 })
+    vim.keymap.set('i', '<C-1>', function() vim.g.ctrl_callback = true end)
+  ]])
+  insert(screen, "<C-z><C-b><C-1> word<C-w>x<BS>y<Tab>z<CR>end<Esc>")
+  h.wait(screen, function()
+    return screen:exec("return vim.g.ctrl_callback == true and vim.api.nvim_get_mode().mode == 'n'")
+  end, "Assigned Ctrl shortcuts were swallowed")
+  t.eq(
+    { "GLOBALLOCAL y\tz", "end" },
+    screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)")
+  )
+end)
+
+t.test("insert Ctrl: native word navigation, digraphs and literal ordinary text survive", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec([[
+    vim.cmd('enew')
+    -- Use the native digraph command, not LSP signature help.
+    pcall(vim.keymap.del, 'i', '<C-k>')
+  ]])
+  insert(screen, "one two<C-Left>X<C-Right><C-k>o:<C-v>!<Esc>")
+  h.wait(screen, function()
+    return screen:exec("return vim.api.nvim_get_mode().mode == 'n'")
+  end, "Native Ctrl commands interrupted insertion")
+  t.eq({ "one Xtwoö!" }, screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+end)
+
+t.test("insert Ctrl: literal control bytes cannot reintroduce caret notation", function()
+  local screen = h.nvim(h.tmpdir())
+  screen:exec("vim.cmd('enew')")
+  insert(screen, "before<C-v><C-z><C-v><C-a>after<Esc>")
+  h.wait(screen, function()
+    return screen:exec("return vim.api.nvim_get_mode().mode == 'n'")
+  end, "Literal Ctrl input interrupted insertion")
+  t.eq({ "beforeafter" }, screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+end)
+
 t.test("insert Cmd: unassigned characters never become buffer text", function()
   local screen = h.nvim(h.tmpdir())
   screen:exec("vim.cmd('enew')")
