@@ -76,8 +76,8 @@ The user works from several machines; the repo is the only channel between them.
 
 ### LSP (native 0.11 API, not nvim-lspconfig setup calls)
 
-- Per-server configs live in top-level `lsp/<name>.lua` and are activated by the `vim.lsp.enable({...})` list in `lua/plugins/lsp.lua`. The filename must exactly match the enabled name (e.g. `laravel_lsp` → `lsp/laravel_lsp.lua`); a mismatch fails silently.
-- Mason installs servers/tools via `mason-tool-installer` (`ensure_installed` in `lua/plugins/lsp.lua`), with `mason-lspconfig` `automatic_enable = false` — enabling is always explicit. `sourcekit-lsp` (Xcode) and `laravel-lsp` (Composer global) are not Mason-managed.
+- Per-server configs live in top-level `lsp/<name>.lua` and are activated by the `vim.lsp.enable({...})` list in `lua/plugins/lsp.lua`. The filename must exactly match the enabled name (e.g. `intelephense` → `lsp/intelephense.lua`); a mismatch fails silently.
+- Mason installs servers/tools via `mason-tool-installer` (`ensure_installed` in `lua/plugins/lsp.lua`), with `mason-lspconfig` `automatic_enable = false` — enabling is always explicit. `sourcekit-lsp` (Xcode) is not Mason-managed.
 - Buffer-local LSP keymaps and diagnostics config are set in the `LspAttach` autocmd in `lua/plugins/lsp.lua`.
 - Formatting is conform.nvim (`lua/plugins/formatting.lua`, format-on-save on); linting is nvim-lint (`lua/plugins/linting.lua`).
 

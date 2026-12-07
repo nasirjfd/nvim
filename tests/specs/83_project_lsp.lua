@@ -1,6 +1,17 @@
 local lib = require("lib")
 local h = require("support")
 
+lib.test("Neovim uses Intelephense for PHP without enabling Laravel LSP", function()
+  local screen = h.nvim(h.tmpdir())
+  lib.eq(
+    { true, false },
+    screen:exec([[
+    return { vim.lsp.is_enabled('intelephense'), vim.lsp.is_enabled('laravel_lsp') }
+  ]])
+  )
+  screen:close()
+end)
+
 lib.test("project LSP names the missing executable and still starts the other servers", function()
   local screen = h.nvim(h.tmpdir())
   screen:exec([[
