@@ -18,7 +18,12 @@ lib.test("graph merge opens conflicts automatically and scrolls every merge pane
   h.write(dir .. "/f.txt", ours)
   h.git(dir, "commit", "-qam", "main work")
 
+  local sibling = h.repo({ ["other.txt"] = { "other repository" } })
   local screen = h.nvim(dir, 220, 50)
+  screen:exec(
+    [[require('codediff').setup({ scm = { only_listed = true, repositories = {...}, auto_fetch = false } })]],
+    { sibling }
+  )
   screen:exec("vim.cmd('CodeDiff graph')")
   h.wait(screen, function()
     return screen:exec([[
@@ -39,11 +44,21 @@ lib.test("graph merge opens conflicts automatically and scrolls every merge pane
   end, "Merge confirmation did not open")
   screen:input("y")
   h.wait(screen, function()
-    return screen:exec([[
+    return screen:exec(
+      [[
       local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
-      return s and s.merge and s.result_win and s.conflict_blocks and #s.conflict_blocks > 0
-    ]])
-  end, "Merge conflict did not automatically open the three-way Git view")
+      if not (s and s.merge and s.result_win and s.conflict_blocks and #s.conflict_blocks > 0) then return false end
+      local pane = require('codediff.ui.lifecycle').get_panel_view(vim.api.nvim_get_current_tabpage())
+      local sibling, target = ...
+      sibling, target = vim.uv.fs_realpath(sibling), vim.uv.fs_realpath(target)
+      if not pane or not pane.data.current_selection or pane.data.current_selection.git_root ~= target then return false end
+      local roots = {}
+      for _, repo in ipairs(pane.data.repositories) do roots[repo.root] = true end
+      return roots[sibling] and roots[target]
+    ]],
+      { sibling, dir }
+    )
+  end, "Merge conflict did not open the three-way Git view alongside the other repository")
 
   local wins = screen:exec([[
     local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
@@ -93,7 +108,7 @@ end)
 -- command line, which grew and pushed the view up and down), no dialog over the view, and the next
 -- file comes in one redraw: never its sides next to the old Result, never without its column headers
 -- and buttons, never before the scroll to its conflict. The last file ends in the box to commit.
-lib.test("Merge & next goes to the next conflicted file in one redraw, without prompts in the command line", function()
+lib.test("Merge & next redraws once and confirms outside the command line", function()
   local function numbered(word)
     local lines = {}
     for i = 1, 60 do
@@ -115,7 +130,7 @@ lib.test("Merge & next goes to the next conflicted file in one redraw, without p
   h.write(dir .. "/a.txt", ma)
   h.write(dir .. "/b.txt", mb)
   h.git(dir, "commit", "-qam", "main")
-  pcall(h.git, dir, "merge", "topic")
+  pcall(h.git, dir, "-c", "merge.log=false", "merge", "topic")
 
   local screen = h.nvim(dir, 200, 40)
   screen:command("CodeDiff")
@@ -156,7 +171,9 @@ lib.test("Merge & next goes to the next conflicted file in one redraw, without p
   ]])
 
   -- a.txt still has its conflict: a box asks, the command line stays one row
-  screen:exec("require('codediff.ui.conflict.bar').press(vim.api.nvim_get_current_tabpage(), 'merge_next')")
+  screen:exec(
+    "require('codediff.ui.conflict.bar').press(vim.api.nvim_get_current_tabpage(), 'merge_next')"
+  )
   h.wait(screen, function()
     return h.find_on_screen(screen, "1 conflict is left in a.txt. Merge it anyway?") ~= nil
   end, "Merge & next did not ask in a box")
@@ -173,12 +190,18 @@ lib.test("Merge & next goes to the next conflicted file in one redraw, without p
     local where = ("redraw %d: %s"):format(index, vim.inspect(frame))
     if frame.side == "bravo" or frame.result == "bravo" then
       lib.eq(frame.side, frame.result, "the sides and the Result show different files, " .. where)
-      lib.ok(frame.header:find("Take all", 1, true), "b.txt without its column header buttons, " .. where)
+      lib.ok(
+        frame.header:find("Take all", 1, true),
+        "b.txt without its column header buttons, " .. where
+      )
       lib.ok(frame.conflict_shown, "b.txt before the scroll to its conflict, " .. where)
     end
     lib.ok(frame.floats <= 1, "a dialog over the merge view, " .. where)
   end
-  lib.ok(not h.find_on_screen(screen, "conflicted file"), "the conflict list dialog opened over the view")
+  lib.ok(
+    not h.find_on_screen(screen, "conflicted file"),
+    "the conflict list dialog opened over the view"
+  )
 
   -- the last file: once resolved, Merge & next offers to commit the merge in a box
   screen:exec([[
@@ -192,11 +215,16 @@ lib.test("Merge & next goes to the next conflicted file in one redraw, without p
   screen:input("y")
   h.wait(screen, function()
     return h.find_on_screen(screen, "Commit the merge?") ~= nil
-  end, "the last Merge & next did not offer to commit the merge")
+      and h.find_on_screen(screen, "Merge branch 'topic'") ~= nil
+      and screen:exec(
+        "return vim.wo.winhighlight:find('FloatBorder:DiagnosticInfo', 1, true) ~= nil"
+      )
+  end, "the last Merge & next did not preview Git's message in a blue confirmation")
   lib.eq(rows, screen:exec("return vim.o.lines - vim.o.cmdheight"))
   screen:input("y")
   h.wait(screen, function()
     return h.git(dir, "log", "-1", "--format=%P"):find(" ") ~= nil
   end, "the merge was not committed")
+  lib.eq("Merge branch 'topic'", vim.trim(h.git(dir, "log", "-1", "--format=%B")))
   screen:close()
 end)
