@@ -626,6 +626,65 @@ lib.test(
   end
 )
 
+lib.test(
+  "GitLab MR picker d confirms marked rows together and keeps failed closures visible",
+  function()
+    local screen = h.nvim(h.repo({ ["a.txt"] = { "test" } }))
+    screen:exec([[
+    local client = require('core.gitlab-client')
+    client.available = function() return true end
+    client.pages = function(_, _, done)
+      done(nil, {
+        { iid = 1, title = 'Alpha request', source_branch = 'alpha', target_branch = 'main' },
+        { iid = 2, title = 'Beta request', source_branch = 'beta', target_branch = 'main' },
+        { iid = 3, title = 'Gamma request', source_branch = 'gamma', target_branch = 'main' },
+      })
+    end
+    _G.requests, _G.notes = {}, {}
+    vim.notify = function(msg) table.insert(_G.notes, msg) end
+    client.api = function(_, path, opts, done)
+      assert(opts.method == 'PUT' and opts.body.state_event == 'close')
+      table.insert(_G.requests, path)
+      if path == 'merge_requests/2' then
+        done('GitLab request failed (HTTP 403)')
+      else
+        done(nil, {})
+      end
+    end
+    require('core.gitlab-review').pick({ host = 'gitlab.invalid', project = 'example/project' },
+      vim.api.nvim_get_current_win())
+  ]])
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Gamma request") ~= nil
+    end, "the MR list did not load")
+    screen:input("<Esc>")
+    h.wait(screen, function()
+      return screen:exec([[
+      local picker = Snacks.picker.get({ source = 'select' })[1]
+      return picker and vim.api.nvim_get_current_win() == picker.list.win.win and vim.fn.mode() == 'n'
+    ]])
+    end, "Esc did not enter selection mode")
+    screen:input("<Tab><Tab>d")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Close 2 GitLab merge requests?") ~= nil
+        and h.find_on_screen(screen, "!1 · Alpha request") ~= nil
+        and h.find_on_screen(screen, "!2 · Beta request") ~= nil
+    end, "d did not ask about the marked MRs")
+    lib.eq({}, screen:exec("return _G.requests"), "no MR should close before confirmation")
+    screen:input("y")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Alpha request") == nil
+        and h.find_on_screen(screen, "Beta request") ~= nil
+        and h.find_on_screen(screen, "Gamma request") ~= nil
+        and screen:exec(
+          "return table.concat(_G.notes, '\\n'):find('Closed 1 of 2 merge requests. Failed: !2', 1, true) ~= nil"
+        )
+    end, "a partial failure did not keep the failed and unmarked MRs in the list")
+    lib.eq({ "merge_requests/1", "merge_requests/2" }, screen:exec("return _G.requests"))
+    screen:close()
+  end
+)
+
 lib.test("GitLab MR review uses the server file list and rejects a stale approval", function()
   local dir = h.repo({ ["a.txt"] = { "old", "member()", "member definition", "outside the hunk" } })
   local base = vim.trim(h.git(dir, "rev-parse", "HEAD"))

@@ -1444,48 +1444,115 @@ function M.pick(ctx, origin, opts)
       .. ctx.project
       .. (branch and " · " .. one_line(branch) or "")
     local closing, confirmation
-    local function close_mr(list, mr)
-      if closing or not valid_iid(mr.iid) then
+    local function close_mr(list, selection)
+      if closing then
         return
       end
       if confirmation and api.nvim_win_is_valid(confirmation) then
         api.nvim_set_current_win(confirmation)
         return
       end
+      local marked, targets = {}, {}
+      for _, entry in ipairs(selection) do
+        if entry.item and valid_iid(entry.item.iid) then
+          marked[entry.item.iid] = true
+        end
+      end
+      for _, item in ipairs(items) do
+        if marked[item.iid] then
+          targets[#targets + 1] = item
+          marked[item.iid] = nil
+        end
+      end
+      local count = #targets
+      if count == 0 then
+        return
+      end
+      local single = count == 1 and targets[1] or nil
+      local lines = {
+        single and ("Close GitLab MR !%d?"):format(single.iid)
+          or ("Close %d GitLab merge requests?"):format(count),
+      }
+      local function preview(label)
+        lines[#lines + 1] = picker.clip(label, math.max(1, math.min(72, vim.o.columns - 10)))
+      end
+      if single then
+        preview(one_line(single.title))
+      else
+        for index = 1, math.min(count, 6) do
+          local mr = targets[index]
+          preview(("!%d · %s"):format(mr.iid, one_line(mr.title)))
+        end
+        if count > 6 then
+          preview(("… and %d more"):format(count - 6))
+        end
+      end
       confirmation = require("codediff.ui.graph.confirm").ask({
-        title = "Close GitLab merge request",
-        lines = {
-          ("Close GitLab MR !%d?"):format(mr.iid),
-          picker.clip(one_line(mr.title), math.max(1, math.min(72, vim.o.columns - 10))),
-        },
-        yes = "Close merge request",
+        title = single and "Close GitLab merge request" or "Close GitLab merge requests",
+        lines = lines,
+        yes = single and "Close merge request" or ("Close %d merge requests"):format(count),
         no = "Cancel",
       }, function()
         if list.closed or closing or not api.nvim_win_is_valid(origin) then
           return
         end
         closing = true
-        local finished = loading(("Closing merge request !%d…"):format(mr.iid))
-        client.api(ctx, endpoint(mr.iid), {
-          method = "PUT",
-          body = { state_event = "close" },
-        }, function(close_err)
+        local finished = loading(
+          single and ("Closing merge request !%d…"):format(single.iid)
+            or ("Closing %d merge requests…"):format(count)
+        )
+        local succeeded, failed, first_error = {}, {}, nil
+        local function complete()
           closing = false
           finished()
-          if close_err then
-            return notify(close_err, vim.log.levels.WARN)
-          end
-          for index, item in ipairs(items) do
-            if item.iid == mr.iid then
+          for index = #items, 1, -1 do
+            if succeeded[items[index].iid] then
               table.remove(items, index)
-              break
             end
           end
-          if not list.closed then
+          local closed = count - #failed
+          if closed > 0 and not list.closed then
+            list.list:set_selected()
             list:find()
           end
-          notify(("Merge request !%d closed"):format(mr.iid))
-        end)
+          if #failed > 0 then
+            local failures = picker.clip(table.concat(failed, ", "), 64)
+            notify(
+              ("Closed %d of %d merge requests. Failed: %s. %s"):format(
+                closed,
+                count,
+                failures,
+                first_error
+              ),
+              vim.log.levels.WARN
+            )
+          elseif single then
+            notify(("Merge request !%d closed"):format(single.iid))
+          else
+            notify(("Closed %d merge requests"):format(count))
+          end
+        end
+        local function close_next(index)
+          local mr = targets[index]
+          if not mr then
+            return complete()
+          end
+          client.api(ctx, endpoint(mr.iid), {
+            method = "PUT",
+            body = { state_event = "close" },
+          }, function(close_err)
+            if close_err then
+              failed[#failed + 1] = "!" .. mr.iid
+              first_error = first_error or close_err
+            else
+              succeeded[mr.iid] = true
+            end
+            vim.schedule(function()
+              close_next(index + 1)
+            end)
+          end)
+        end
+        close_next(1)
       end)
       if confirmation then
         vim.wo[confirmation].winhighlight =

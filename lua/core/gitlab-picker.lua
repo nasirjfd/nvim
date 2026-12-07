@@ -75,10 +75,8 @@ function M.options(count, fields, close_mr)
         vim.cmd.stopinsert()
         picker:focus("list")
       end,
-      gitlab_close_mr = function(picker, entry)
-        if entry and entry.item then
-          close_mr(picker, entry.item)
-        end
+      gitlab_close_mr = function(picker)
+        close_mr(picker, picker:selected({ fallback = true }))
       end,
     },
     win = {
@@ -94,7 +92,8 @@ function M.options(count, fields, close_mr)
       list = {
         keys = {
           ["/"] = { "focus_input", desc = "Search merge requests" },
-          ["c"] = { "gitlab_close_mr", desc = "Close selected merge request" },
+          ["c"] = { "gitlab_close_mr", desc = "Close selected merge requests (Tab to mark rows)" },
+          ["d"] = { "gitlab_close_mr", desc = "Close selected merge requests (Tab to mark rows)" },
         },
       },
     },
