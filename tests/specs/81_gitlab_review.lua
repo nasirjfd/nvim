@@ -533,6 +533,99 @@ lib.test("GitLab MR picker keeps wide and short rows in aligned columns", functi
   )
 end)
 
+lib.test(
+  "GitLab MR picker switches between search and selection and confirms closing in orange",
+  function()
+    local screen = h.nvim(h.repo({ ["a.txt"] = { "test" } }))
+    screen:exec([[
+    local client = require('core.gitlab-client')
+    client.available = function() return true end
+    client.pages = function(_, _, done)
+      done(nil, {
+        { iid = 1, title = 'Alpha request', source_branch = 'alpha', target_branch = 'main' },
+        { iid = 2, title = 'Beta request', source_branch = 'beta', target_branch = 'main' },
+      })
+    end
+    _G.requests = {}
+    client.api = function(ctx, path, opts, done)
+      assert(ctx.project == 'example/project')
+      table.insert(_G.requests, { path = path, method = opts.method, body = opts.body })
+      _G.release_close = function() done(nil, { iid = 2, state = 'closed' }) end
+    end
+    require('core.gitlab-review').pick({ host = 'gitlab.invalid', project = 'example/project' },
+      vim.api.nvim_get_current_win())
+  ]])
+    local function at(window, mode)
+      return screen:exec(
+        [[
+      local window, mode = ...
+      local picker = Snacks.picker.get({ source = 'select' })[1]
+      return picker and vim.api.nvim_get_current_win() == picker[window].win.win
+        and vim.fn.mode() == mode
+    ]],
+        { window, mode }
+      )
+    end
+    h.wait(screen, function()
+      return at("input", "i") and h.find_on_screen(screen, "Beta request") ~= nil
+    end, "the MR picker did not start in search")
+    screen:input("Beta")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Alpha request") == nil
+    end, "search did not filter the MR list")
+    screen:input("<Esc>")
+    h.wait(screen, function()
+      return at("list", "n")
+    end, "Esc closed search instead of moving to the list")
+    screen:input("/")
+    h.wait(screen, function()
+      return at("input", "i") and screen:exec("return vim.api.nvim_get_current_line() == 'Beta'")
+    end, "/ did not return to the existing search")
+    screen:input("<Esc>")
+    h.wait(screen, function()
+      return at("list", "n")
+    end, "Esc did not return to selection")
+    local function close_prompt()
+      screen:input("c")
+      h.wait(screen, function()
+        return h.find_on_screen(screen, "Close GitLab MR !2?") ~= nil
+          and screen:exec([[
+          return vim.wo.winhighlight:find('FloatBorder:GitLabReviewClose', 1, true) ~= nil
+            and vim.api.nvim_get_hl(0, { name = 'GitLabReviewClose' }).fg == 0xd08770
+        ]])
+      end, "c did not ask in orange about the selected MR")
+    end
+    close_prompt()
+    screen:input("n")
+    h.wait(screen, function()
+      return at("list", "n")
+    end, "cancel did not return to the MR list")
+    lib.eq({}, screen:exec("return _G.requests"), "cancel must not close an MR")
+    close_prompt()
+    screen:input("y")
+    h.wait(screen, function()
+      return screen:exec("return _G.release_close ~= nil")
+    end, "confirm did not send the close request")
+    lib.eq({
+      { path = "merge_requests/2", method = "PUT", body = { state_event = "close" } },
+    }, screen:exec("return _G.requests"))
+    screen:exec("_G.release_close()")
+    h.wait(screen, function()
+      return at("list", "n") and h.find_on_screen(screen, "Beta request") == nil
+    end, "the closed MR was not removed from the list")
+    screen:input("/")
+    h.wait(screen, function()
+      return at("input", "i")
+    end, "search did not reopen after closing an MR")
+    screen:input("<BS><BS><BS><BS>")
+    h.wait(screen, function()
+      return h.find_on_screen(screen, "Alpha request") ~= nil
+        and h.find_on_screen(screen, "Beta request") == nil
+    end, "refresh did not preserve the other open MR")
+    screen:close()
+  end
+)
+
 lib.test("GitLab MR review uses the server file list and rejects a stale approval", function()
   local dir = h.repo({ ["a.txt"] = { "old", "member()", "member definition", "outside the hunk" } })
   local base = vim.trim(h.git(dir, "rev-parse", "HEAD"))

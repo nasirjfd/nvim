@@ -68,8 +68,36 @@ local function fit(label, width)
   return clipped .. (" "):rep(math.max(0, width - vim.fn.strdisplaywidth(clipped)))
 end
 
-function M.options(count, fields)
+function M.options(count, fields, close_mr)
   return {
+    actions = {
+      gitlab_leave_search = function(picker)
+        vim.cmd.stopinsert()
+        picker:focus("list")
+      end,
+      gitlab_close_mr = function(picker, entry)
+        if entry and entry.item then
+          close_mr(picker, entry.item)
+        end
+      end,
+    },
+    win = {
+      input = {
+        keys = {
+          ["<Esc>"] = {
+            "gitlab_leave_search",
+            mode = { "i", "n" },
+            desc = "Focus merge request list",
+          },
+        },
+      },
+      list = {
+        keys = {
+          ["/"] = { "focus_input", desc = "Search merge requests" },
+          ["c"] = { "gitlab_close_mr", desc = "Close selected merge request" },
+        },
+      },
+    },
     layout = {
       preset = "select",
       layout = { width = 0.94, min_width = 0, max_width = 190, height = 0.8 },

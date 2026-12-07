@@ -208,6 +208,14 @@ lib.test(
       h.wait(screen, picker_visible, "Esc did not return to the same branch's MR picker")
       screen:input("<Esc>")
       h.wait(screen, function()
+        return screen:exec([[
+          local picker = Snacks.picker.get({ source = 'select' })[1]
+          return picker and vim.api.nvim_get_current_win() == picker.list.win.win
+            and vim.fn.mode() == 'n'
+        ]])
+      end, "Esc did not leave MR search for the list")
+      screen:input("<Esc>")
+      h.wait(screen, function()
         return screen:exec(
           [[
         local hash = ...

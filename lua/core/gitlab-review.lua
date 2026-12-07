@@ -5,11 +5,12 @@ local M = {}
 local api = vim.api
 local reviews = {}
 local comment_ns = api.nvim_create_namespace("GitLabReviewComments")
-local function approve_highlight()
+local function review_highlights()
   api.nvim_set_hl(0, "GitLabReviewApprove", { link = "DiagnosticOk" })
+  api.nvim_set_hl(0, "GitLabReviewClose", { fg = "#d08770", bold = true })
 end
-approve_highlight()
-api.nvim_create_autocmd("ColorScheme", { callback = approve_highlight })
+review_highlights()
+api.nvim_create_autocmd("ColorScheme", { callback = review_highlights })
 
 local function notify(message, level)
   vim.notify(message, level or vim.log.levels.INFO, { title = "GitLab Review" })
@@ -56,6 +57,10 @@ end
 
 local function endpoint(iid)
   return ("merge_requests/%d"):format(iid)
+end
+
+local function valid_iid(iid)
+  return type(iid) == "number" and iid >= 1 and iid % 1 == 0
 end
 
 local function open_in_browser(review)
@@ -1131,7 +1136,7 @@ local function show_review(ctx, origin, mr, diffs, opts)
 end
 
 function M.open_mr(ctx, origin, item, opts)
-  if type(item.iid) ~= "number" or item.iid < 1 or item.iid % 1 ~= 0 then
+  if not valid_iid(item.iid) then
     return
   end
   opts = opts or {}
@@ -1438,13 +1443,62 @@ function M.pick(ctx, origin, opts)
     local title = "Open merge requests · "
       .. ctx.project
       .. (branch and " · " .. one_line(branch) or "")
+    local closing, confirmation
+    local function close_mr(list, mr)
+      if closing or not valid_iid(mr.iid) then
+        return
+      end
+      if confirmation and api.nvim_win_is_valid(confirmation) then
+        api.nvim_set_current_win(confirmation)
+        return
+      end
+      confirmation = require("codediff.ui.graph.confirm").ask({
+        title = "Close GitLab merge request",
+        lines = {
+          ("Close GitLab MR !%d?"):format(mr.iid),
+          picker.clip(one_line(mr.title), math.max(1, math.min(72, vim.o.columns - 10))),
+        },
+        yes = "Close merge request",
+        no = "Cancel",
+      }, function()
+        if list.closed or closing or not api.nvim_win_is_valid(origin) then
+          return
+        end
+        closing = true
+        local finished = loading(("Closing merge request !%d…"):format(mr.iid))
+        client.api(ctx, endpoint(mr.iid), {
+          method = "PUT",
+          body = { state_event = "close" },
+        }, function(close_err)
+          closing = false
+          finished()
+          if close_err then
+            return notify(close_err, vim.log.levels.WARN)
+          end
+          for index, item in ipairs(items) do
+            if item.iid == mr.iid then
+              table.remove(items, index)
+              break
+            end
+          end
+          if not list.closed then
+            list:find()
+          end
+          notify(("Merge request !%d closed"):format(mr.iid))
+        end)
+      end)
+      if confirmation then
+        vim.wo[confirmation].winhighlight =
+          "FloatBorder:GitLabReviewClose,FloatTitle:GitLabReviewClose,DiagnosticOk:GitLabReviewClose"
+      end
+    end
     choose(items, title, function(mr)
       return table.concat(fields(mr), "   ")
     end, function(mr)
       if api.nvim_win_is_valid(origin) then
         M.open_mr(ctx, origin, mr, { current = opts.current, picker = opts })
       end
-    end, picker.options(#items, fields))
+    end, picker.options(#items, fields, close_mr))
   end)
 end
 
