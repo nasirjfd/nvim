@@ -152,8 +152,11 @@ lib.test(
       { base, head, plain }
     )
     local function picker_visible()
-      return screen:exec("return #Snacks.picker.get({ source = 'select' }) == 1")
-        and h.find_on_screen(screen, "Expected request") ~= nil
+      return screen:exec([[
+        local picker = Snacks.picker.get({ source = 'select' })[1]
+        return picker and vim.api.nvim_get_current_win() == picker.list.win.win
+          and vim.fn.mode() == 'n'
+      ]]) and h.find_on_screen(screen, "Expected request") ~= nil
     end
     for i, case in ipairs({ { hash = head, iid = 43 }, { hash = plain, iid = 9 } }) do
       h.wait(screen, function()
@@ -206,14 +209,6 @@ lib.test(
       end, "Enter did not open the selected MR in the review pane")
       screen:input("<Esc>")
       h.wait(screen, picker_visible, "Esc did not return to the same branch's MR picker")
-      screen:input("<Esc>")
-      h.wait(screen, function()
-        return screen:exec([[
-          local picker = Snacks.picker.get({ source = 'select' })[1]
-          return picker and vim.api.nvim_get_current_win() == picker.list.win.win
-            and vim.fn.mode() == 'n'
-        ]])
-      end, "Esc did not leave MR search for the list")
       screen:input("<Esc>")
       h.wait(screen, function()
         return screen:exec(

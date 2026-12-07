@@ -567,8 +567,12 @@ lib.test(
       )
     end
     h.wait(screen, function()
-      return at("input", "i") and h.find_on_screen(screen, "Beta request") ~= nil
-    end, "the MR picker did not start in search")
+      return at("list", "n") and h.find_on_screen(screen, "Beta request") ~= nil
+    end, "the MR picker did not start in normal-mode selection")
+    screen:input("/")
+    h.wait(screen, function()
+      return at("input", "i")
+    end, "/ did not start searching")
     screen:input("Beta")
     h.wait(screen, function()
       return h.find_on_screen(screen, "Alpha request") == nil
@@ -657,13 +661,12 @@ lib.test(
     h.wait(screen, function()
       return h.find_on_screen(screen, "Gamma request") ~= nil
     end, "the MR list did not load")
-    screen:input("<Esc>")
     h.wait(screen, function()
       return screen:exec([[
       local picker = Snacks.picker.get({ source = 'select' })[1]
       return picker and vim.api.nvim_get_current_win() == picker.list.win.win and vim.fn.mode() == 'n'
     ]])
-    end, "Esc did not enter selection mode")
+    end, "the MR picker did not start in selection mode")
     screen:input("<Tab><Tab>d")
     h.wait(screen, function()
       return h.find_on_screen(screen, "Close 2 GitLab merge requests?") ~= nil

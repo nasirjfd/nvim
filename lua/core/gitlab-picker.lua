@@ -70,6 +70,7 @@ end
 
 function M.options(count, fields, close_mr)
   return {
+    focus = "list",
     actions = {
       gitlab_leave_search = function(picker)
         vim.cmd.stopinsert()
