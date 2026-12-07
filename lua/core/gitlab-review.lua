@@ -1559,13 +1559,35 @@ function M.pick(ctx, origin, opts)
           "FloatBorder:GitLabReviewClose,FloatTitle:GitLabReviewClose,DiagnosticOk:GitLabReviewClose"
       end
     end
-    choose(items, title, function(mr)
-      return table.concat(fields(mr), "   ")
-    end, function(mr)
-      if api.nvim_win_is_valid(origin) then
-        M.open_mr(ctx, origin, mr, { current = opts.current, picker = opts })
-      end
-    end, picker.options(#items, fields, close_mr))
+    choose(
+      items,
+      title,
+      function(mr)
+        return table.concat(fields(mr), "   ")
+      end,
+      function(mr)
+        if api.nvim_win_is_valid(origin) then
+          M.open_mr(ctx, origin, mr, { current = opts.current, picker = opts })
+        end
+      end,
+      picker.options(#items, fields, {
+        close = close_mr,
+        send_review = function(mr)
+          local source, target = one_line(mr.source_branch), one_line(mr.target_branch)
+          if not valid_iid(mr.iid) or source == "" or target == "" then
+            return notify("This merge request is missing branch information", vim.log.levels.WARN)
+          end
+          require("core.herdr-ref").send_text(
+            ("Review merging %q -> %q on project %q (merge request !%d)."):format(
+              source,
+              target,
+              one_line(ctx.project),
+              mr.iid
+            )
+          )
+        end,
+      })
+    )
   end)
 end
 

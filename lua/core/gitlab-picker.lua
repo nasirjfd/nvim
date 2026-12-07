@@ -68,7 +68,7 @@ local function fit(label, width)
   return clipped .. (" "):rep(math.max(0, width - vim.fn.strdisplaywidth(clipped)))
 end
 
-function M.options(count, fields, close_mr)
+function M.options(count, fields, actions)
   return {
     focus = "list",
     actions = {
@@ -77,7 +77,12 @@ function M.options(count, fields, close_mr)
         picker:focus("list")
       end,
       gitlab_close_mr = function(picker)
-        close_mr(picker, picker:selected({ fallback = true }))
+        actions.close(picker, picker:selected({ fallback = true }))
+      end,
+      gitlab_send_review = function(_, entry)
+        if entry and entry.item then
+          actions.send_review(entry.item)
+        end
       end,
     },
     win = {
@@ -88,6 +93,11 @@ function M.options(count, fields, close_mr)
             mode = { "i", "n" },
             desc = "Focus merge request list",
           },
+          ["<D-l>"] = {
+            "gitlab_send_review",
+            mode = { "i", "n" },
+            desc = "Send MR review to agent",
+          },
         },
       },
       list = {
@@ -95,6 +105,7 @@ function M.options(count, fields, close_mr)
           ["/"] = { "focus_input", desc = "Search merge requests" },
           ["c"] = { "gitlab_close_mr", desc = "Close selected merge requests (Tab to mark rows)" },
           ["d"] = { "gitlab_close_mr", desc = "Close selected merge requests (Tab to mark rows)" },
+          ["<D-l>"] = { "gitlab_send_review", desc = "Send MR review to agent" },
         },
       },
     },

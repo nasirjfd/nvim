@@ -688,6 +688,57 @@ lib.test(
   end
 )
 
+lib.test("GitLab MR picker Cmd+L hands the highlighted MR to the agent pane", function()
+  local screen = h.nvim(h.repo({ ["a.txt"] = { "test" } }))
+  screen:exec([[
+    vim.env.HERDR_PANE_ID = 'test-pane'
+    local system = vim.system
+    _G.handoffs = {}
+    vim.system = function(cmd, opts, callback)
+      if cmd[1]:match('/send%-ref%.sh$') then
+        table.insert(_G.handoffs, cmd[2])
+        callback({ code = 0, stdout = '', stderr = '' })
+        return {}
+      end
+      return system(cmd, opts, callback)
+    end
+    local client = require('core.gitlab-client')
+    client.available = function() return true end
+    client.pages = function(_, _, done)
+      done(nil, {
+        { iid = 10, title = 'Alpha request', source_branch = 'feat/alpha', target_branch = 'main' },
+        { iid = 11, title = 'Beta request', source_branch = 'feat/beta', target_branch = 'release' },
+      })
+    end
+    require('core.gitlab-review').pick({ host = 'gitlab.invalid', project = 'team/example' },
+      vim.api.nvim_get_current_win())
+  ]])
+  h.wait(screen, function()
+    return h.find_on_screen(screen, "Beta request") ~= nil
+  end, "the MR list did not load")
+  screen:input("j<D-l>")
+  h.wait(screen, function()
+    return screen:exec("return #_G.handoffs == 1")
+  end, "Cmd+L did not send the highlighted MR to the agent")
+  screen:input("/Alpha")
+  h.wait(screen, function()
+    return screen:exec([[
+      local p = Snacks.picker.get({ source = 'select' })[1]
+      local item = p and p:current()
+      return item and item.item.iid == 10 and vim.fn.mode() == 'i'
+    ]])
+  end, "search did not highlight the other MR")
+  screen:input("<D-l>")
+  h.wait(screen, function()
+    return screen:exec("return #_G.handoffs == 2")
+  end, "Cmd+L did not use the search highlight")
+  lib.eq({
+    'Review merging "feat/beta" -> "release" on project "team/example" (merge request !11). ',
+    'Review merging "feat/alpha" -> "main" on project "team/example" (merge request !10). ',
+  }, screen:exec("return _G.handoffs"))
+  screen:close()
+end)
+
 lib.test("GitLab MR review uses the server file list and rejects a stale approval", function()
   local dir = h.repo({ ["a.txt"] = { "old", "member()", "member definition", "outside the hunk" } })
   local base = vim.trim(h.git(dir, "rev-parse", "HEAD"))

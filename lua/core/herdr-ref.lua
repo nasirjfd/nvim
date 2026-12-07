@@ -92,6 +92,22 @@ function M.reference(l1, l2)
   return ref
 end
 
+function M.send_text(ref)
+  if not vim.env.HERDR_PANE_ID then
+    vim.notify("Not running inside herdr", vim.log.levels.WARN)
+    return
+  end
+  vim.system({ script, ref .. " " }, { text = true }, function(res)
+    vim.schedule(function()
+      if res.code == 0 then
+        vim.notify("Sent " .. ref, vim.log.levels.INFO)
+      else
+        vim.notify("herdr: " .. vim.trim(res.stderr or "failed"), vim.log.levels.ERROR)
+      end
+    end)
+  end)
+end
+
 function M.send(visual)
   if not vim.env.HERDR_PANE_ID then
     vim.notify("Not running inside herdr", vim.log.levels.WARN)
@@ -109,15 +125,7 @@ function M.send(visual)
     vim.notify("No reference at the cursor", vim.log.levels.WARN)
     return
   end
-  vim.system({ script, ref .. " " }, { text = true }, function(res)
-    vim.schedule(function()
-      if res.code == 0 then
-        vim.notify("Sent " .. ref, vim.log.levels.INFO)
-      else
-        vim.notify("herdr: " .. vim.trim(res.stderr or "failed"), vim.log.levels.ERROR)
-      end
-    end)
-  end)
+  M.send_text(ref)
 end
 
 vim.keymap.set("n", "<leader>al", function()
