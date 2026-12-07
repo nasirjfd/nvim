@@ -220,8 +220,33 @@ lib.test("Merge & next redraws once and confirms outside the command line", func
         "return vim.wo.winhighlight:find('FloatBorder:DiagnosticInfo', 1, true) ~= nil"
       )
   end, "the last Merge & next did not preview Git's message in a blue confirmation")
+  lib.ok(
+    screen:exec(
+      "return not require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage()).merge"
+    ),
+    "the confirmation opened before the staged diff finished replacing the merge layout"
+  )
   lib.eq(rows, screen:exec("return vim.o.lines - vim.o.cmdheight"))
-  screen:input("y")
+  local buttons = "[y] Commit     [c] Custom message     [n] Later"
+  local row, col = h.find_on_screen(screen, buttons)
+  lib.ok(row ~= nil, "the three merge buttons did not appear in order")
+  h.click(screen, row, col + #"[y] Commit     ")
+  h.wait(screen, function()
+    return screen:exec("return vim.bo.filetype == 'snacks_input' and vim.fn.mode() == 'i'")
+  end, "clicking Custom message did not open the input")
+  screen:input("<Esc>")
+  h.wait(screen, function()
+    return screen:exec("return vim.bo.filetype ~= 'snacks_input' and vim.fn.mode() == 'n'")
+  end, "Escape did not close the custom merge message input")
+  lib.eq("main", vim.trim(h.git(dir, "log", "-1", "--format=%s")))
+  screen:exec(
+    "require('codediff.ui.conflict.dialog').offer_continue(vim.api.nvim_get_current_tabpage(), ...)",
+    { dir }
+  )
+  h.wait(screen, function()
+    return h.find_on_screen(screen, buttons) ~= nil
+  end, "the merge confirmation did not reopen after canceling the custom message")
+  screen:input("<CR>")
   h.wait(screen, function()
     return h.git(dir, "log", "-1", "--format=%P"):find(" ") ~= nil
   end, "the merge was not committed")
