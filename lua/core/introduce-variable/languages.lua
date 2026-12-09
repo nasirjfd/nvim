@@ -85,6 +85,14 @@ M.php = {
     "reference_assignment_expression",
   }),
   variables = set({ "variable_name" }),
+  -- Ordinary extraction may move a value before earlier calls (including getters).
+  -- Explicit writes are different: the selected value may depend on their result.
+  order_barriers = set({
+    "update_expression",
+    "assignment_expression",
+    "augmented_assignment_expression",
+    "reference_assignment_expression",
+  }),
   lazy = set({ "conditional_expression", "arrow_function" }),
   lazy_prefixes = { "^nullsafe_", "^match_" },
   lazy_binary = set({ "binary_expression" }),

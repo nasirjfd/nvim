@@ -84,6 +84,47 @@ lib.test("introduce variable: accepts a dollar-prefixed name and a backward sele
   screen:close()
 end)
 
+lib.test(
+  "introduce variable: extracts a later PHP argument above its containing statement",
+  function()
+    local source = {
+      "<?php",
+      "function publish($payablePriceRials) {",
+      "    $payablePriceRials ??= $this->snapshot->getPayablePriceRials();",
+      "    $this->publishMessage(",
+      "        ParcelRecipientPayablePriceChanged::create(",
+      "            $this->snapshot->getShipmentId(),",
+      "            $this->snapshot->getParcelCode(),",
+      "            $payablePriceRials,",
+      "            $payablePriceRials + $this->snapshot->getShippingFeeRialsOrZero(),",
+      "            $this->snapshot->postPaymentMethodNames()",
+      "        )",
+      "    );",
+      "}",
+    }
+    local expression = "$payablePriceRials + $this->snapshot->getShippingFeeRialsOrZero()"
+    local screen = editor(source, expression, "totalPayablePriceRials")
+    extract(screen)
+    local expected = vim.deepcopy(source)
+    expected[9] = "            $totalPayablePriceRials,"
+    table.insert(expected, 4, "    $totalPayablePriceRials = " .. expression .. ";")
+    lib.eq(expected, lines(screen))
+    lib.eq(0, screen:exec("return #_G.variable_notes"))
+    screen:input("u")
+    h.wait(screen, function()
+      return vim.deep_equal(source, lines(screen))
+    end, "argument extraction was not one undo step")
+    screen:close()
+  end
+)
+
+lib.test("introduce variable: earlier PHP calls do not block ordinary extraction", function()
+  local screen = editor({ "<?php", "return accept(first(), second());" }, "second()", "value")
+  extract(screen)
+  lib.eq({ "<?php", "$value = second();", "return accept(first(), $value);" }, lines(screen))
+  screen:close()
+end)
+
 lib.test("introduce variable: a standalone expression becomes an assignment", function()
   local screen = editor(
     { "<?php", "function demo($x) {", "    calculate($x); // keep comment", "}" },
@@ -217,7 +258,7 @@ end
 for _, case in ipairs({
   { "while (poll()) {", "poll()" },
   { "return $ready && calculate();", "calculate()" },
-  { "return accept(first(), second());", "second()" },
+  { "return accept($x = 1, calculate($x));", "calculate($x)" },
   { "$target = 1;", "$target" },
   { "return calculate();", "alcul" },
 }) do

@@ -1,8 +1,9 @@
 -- Introduce Variable (Cmd+Option+V on a selection), the same in every language with a table in
 -- languages.lua (PHP, TypeScript/JavaScript, Go, Lua, Python): the selected value goes into a new
 -- variable declared above the statement, and the selection becomes a reference to it. The name is
--- suggested (names.lua) and shown selected. Selections that would change what runs, or when, are
--- refused. Other languages ask the language server for its "extract variable" code action.
+-- suggested (names.lua) and shown selected. Conditional/repeated evaluation and explicit writes
+-- are guarded; PHP permits moving before earlier calls, like ordinary IDE extraction. Other
+-- languages ask the language server for its "extract variable" code action.
 local M = {}
 local api = vim.api
 local languages = require("core.introduce-variable.languages")
@@ -249,9 +250,8 @@ local function plan_for(buf, lang_name, lang, range)
         and before
         and not assignment_target
         and (
-          contains(earlier, lang.effects) or (
-            next(assigned) and reads(earlier, lang, buf, assigned)
-          )
+          contains(earlier, lang.order_barriers or lang.effects)
+          or (next(assigned) and reads(earlier, lang, buf, assigned))
         )
       then
         return nil, "Extracting this selection would change the order of evaluation"
