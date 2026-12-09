@@ -82,14 +82,6 @@ else
   fix "OpenCode Sol-Luna setup in $opencode_config: zsh $REPO/opencode/install.sh (see opencode/README.md)"
 fi
 
-print "== Claude personal cleanup"
-if command -v claude >/dev/null || [[ -e /Applications/Claude.app ]] ||
-    ! zsh "$REPO/machine/remove-claude.sh" --check >/dev/null; then
-  fix "Claude personal install/state remains: follow machine/claude-removal.md (or update this check for an intentional reinstall)"
-else
-  ok "no known Claude personal app/state (projects and other AI tools preserved)"
-fi
-
 print "== plugins (installed = lazy-lock.json)"
 plugin_fails=0
 # Disabled specs (enabled = false) stay in the lock but are never installed: ask lazy which ones are enabled.
