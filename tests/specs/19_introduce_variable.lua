@@ -36,7 +36,11 @@ end
 
 local function extract(screen)
   screen:input("<D-M-v>")
-  vim.wait(80)
+  h.wait(screen, function()
+    return screen:exec(
+      "return #_G.variable_prompts > 0 or #_G.variable_notes > 0 or _G.extract_action ~= nil"
+    )
+  end, "extraction did not prompt or explain its refusal")
 end
 
 local function lines(screen)
@@ -142,6 +146,74 @@ lib.test("introduce variable: multiline string contents are preserved verbatim",
   screen:close()
 end)
 
+for _, selected in ipairs({
+  "$m->getTotalPayablePriceRials()",
+  "$m->getTotalPayablePriceRials() <= 0",
+}) do
+  lib.test("introduce variable: extracts PHP if condition " .. selected, function()
+    local source = {
+      "<?php",
+      "function demo($m) {",
+      "    if($m->getTotalPayablePriceRials() <= 0) {",
+      "        return [];",
+      "    }",
+      "}",
+    }
+    local screen = editor(source, selected, "payablePrice")
+    extract(screen)
+    local condition = selected:find("<=", 1, true) and "$payablePrice" or "$payablePrice <= 0"
+    lib.eq({
+      "<?php",
+      "function demo($m) {",
+      "    $payablePrice = " .. selected .. ";",
+      "    if(" .. condition .. ") {",
+      "        return [];",
+      "    }",
+      "}",
+    }, lines(screen))
+    screen:input("u")
+    h.wait(screen, function()
+      return vim.deep_equal(source, lines(screen))
+    end, "if extraction was not one undo step")
+    screen:close()
+  end)
+end
+
+lib.test("introduce variable: extracts a whole short-circuit if condition", function()
+  local screen = editor(
+    { "<?php", "if ($ready && calculate()) {", "    run();", "}" },
+    "$ready && calculate()",
+    "canRun"
+  )
+  extract(screen)
+  lib.eq(
+    { "<?php", "$canRun = $ready && calculate();", "if ($canRun) {", "    run();", "}" },
+    lines(screen)
+  )
+  screen:close()
+end)
+
+for _, body in ipairs({
+  { "if ($ready && calculate()) {", "    run();", "}" },
+  { "if ($ready) {", "    run();", "} elseif (calculate()) {", "    run();", "}" },
+  { "if ($ready)", "    if (calculate()) {", "        run();", "    }" },
+  { "if ($ready)", "    return calculate();" },
+}) do
+  lib.test(
+    "introduce variable: preserves conditional timing in " .. table.concat(body, " "),
+    function()
+      local source = { "<?php" }
+      vim.list_extend(source, body)
+      local screen = editor(source, "calculate()", "value")
+      extract(screen)
+      lib.eq(source, lines(screen))
+      lib.eq(0, screen:exec("return #_G.variable_prompts"))
+      lib.eq(1, screen:exec("return #_G.variable_notes"))
+      screen:close()
+    end
+  )
+end
+
 for _, case in ipairs({
   { "while (poll()) {", "poll()" },
   { "return $ready && calculate();", "calculate()" },
@@ -223,31 +295,38 @@ lib.test("introduce variable: the real name prompt applies the extraction after 
   screen:close()
 end)
 
-lib.test("introduce variable: without a suggestion the name starts empty, an empty Enter is an error", function()
-  local source = { "<?php", "function demo() {", "    return 1 + 2;", "}" }
-  local screen = editor(source, "1 + 2", "unused")
-  screen:exec("vim.ui.input = _G.original_variable_input")
-  local function prompt_open()
-    return screen:exec("return vim.bo.filetype == 'snacks_input' and vim.fn.mode() == 'i'")
-  end
-  screen:input("<D-M-v>")
-  h.wait(screen, prompt_open, "variable name prompt did not open")
-  lib.eq({ "" }, screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"), "the name is not empty")
-  screen:input("<CR>")
-  h.wait(screen, function()
-    return screen:exec("return _G.variable_notes[1]") == "Enter a variable name"
-  end, "an empty name did not show an error")
-  h.wait(screen, prompt_open, "the prompt did not come back after the empty name")
-  screen:input("amount<CR>")
-  h.wait(screen, function()
-    return vim.deep_equal(
-      { "<?php", "function demo() {", "    $amount = 1 + 2;", "    return $amount;", "}" },
-      lines(screen)
+lib.test(
+  "introduce variable: without a suggestion the name starts empty, an empty Enter is an error",
+  function()
+    local source = { "<?php", "function demo() {", "    return 1 + 2;", "}" }
+    local screen = editor(source, "1 + 2", "unused")
+    screen:exec("vim.ui.input = _G.original_variable_input")
+    local function prompt_open()
+      return screen:exec("return vim.bo.filetype == 'snacks_input' and vim.fn.mode() == 'i'")
+    end
+    screen:input("<D-M-v>")
+    h.wait(screen, prompt_open, "variable name prompt did not open")
+    lib.eq(
+      { "" },
+      screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
+      "the name is not empty"
     )
-  end, "the typed name was not used")
-  lib.eq(1, screen:exec("return #_G.variable_notes"))
-  screen:close()
-end)
+    screen:input("<CR>")
+    h.wait(screen, function()
+      return screen:exec("return _G.variable_notes[1]") == "Enter a variable name"
+    end, "an empty name did not show an error")
+    h.wait(screen, prompt_open, "the prompt did not come back after the empty name")
+    screen:input("amount<CR>")
+    h.wait(screen, function()
+      return vim.deep_equal(
+        { "<?php", "function demo() {", "    $amount = 1 + 2;", "    return $amount;", "}" },
+        lines(screen)
+      )
+    end, "the typed name was not used")
+    lib.eq(1, screen:exec("return #_G.variable_notes"))
+    screen:close()
+  end
+)
 
 lib.test("introduce variable: one Esc closes the name prompt and changes nothing", function()
   local source = { "<?php", "function demo() {", "    return calculate();", "}" }
@@ -305,15 +384,27 @@ lib.test(
 for _, case in ipairs({
   { "    $x = $request->getContent();", "$request->getContent()", "content" },
   { "    return new ApiLogDocument();", "new ApiLogDocument()", "apiLogDocument" },
-  { "    return new \\App\\Mongo\\ApiLogDocument();", "new \\App\\Mongo\\ApiLogDocument()", "apiLogDocument" },
-  { "    $x = $_SERVER['REQUEST_TIME_FLOAT'] * 1000;", "$_SERVER['REQUEST_TIME_FLOAT']", "requestTimeFloat" },
+  {
+    "    return new \\App\\Mongo\\ApiLogDocument();",
+    "new \\App\\Mongo\\ApiLogDocument()",
+    "apiLogDocument",
+  },
+  {
+    "    $x = $_SERVER['REQUEST_TIME_FLOAT'] * 1000;",
+    "$_SERVER['REQUEST_TIME_FLOAT']",
+    "requestTimeFloat",
+  },
   { "    log(direction: ApiCallDirection::Incoming);", "ApiCallDirection::Incoming", "direction" },
   { "    return ['user_id' => compute()];", "compute()", "userId" },
   { "    $this->total = $a + $b;", "$a + $b", "total" },
   { "    return $this->serviceText();", "$this->serviceText()", "serviceText" },
   { "    return microtime(true);", "microtime(true)", "microtime" },
   { "    return $order->customer;", "$order->customer", "customer" },
-  { "    return ApiCallDirection::INCOMING_CALL;", "ApiCallDirection::INCOMING_CALL", "incomingCall" },
+  {
+    "    return ApiCallDirection::INCOMING_CALL;",
+    "ApiCallDirection::INCOMING_CALL",
+    "incomingCall",
+  },
   { "    return $request->getContent() . $content;", "$request->getContent()", "content2" },
   { "    return 1 + 2;", "1 + 2", vim.NIL },
 }) do
@@ -324,7 +415,10 @@ for _, case in ipairs({
     h.wait(screen, function()
       return screen:exec("return #_G.variable_prompts") == 1
     end, "the name prompt did not open")
-    lib.eq(case[3] ~= vim.NIL and case[3] or nil, screen:exec("return _G.variable_prompts[1].default"))
+    lib.eq(
+      case[3] ~= vim.NIL and case[3] or nil,
+      screen:exec("return _G.variable_prompts[1].default")
+    )
     screen:close()
   end)
 end
@@ -362,7 +456,9 @@ lib.test("introduce variable: an argument is named after its parameter (the inla
     })
   ]])
   h.wait(screen, function()
-    return screen:exec("return #vim.lsp.get_clients({ bufnr = 0, name = 'hint-test' }) == 1 and vim.lsp.get_clients({ bufnr = 0, name = 'hint-test' })[1].initialized == true")
+    return screen:exec(
+      "return #vim.lsp.get_clients({ bufnr = 0, name = 'hint-test' }) == 1 and vim.lsp.get_clients({ bufnr = 0, name = 'hint-test' })[1].initialized == true"
+    )
   end, "the language server did not attach")
   extract(screen)
   h.wait(screen, function()
@@ -372,40 +468,44 @@ lib.test("introduce variable: an argument is named after its parameter (the inla
   screen:close()
 end)
 
-lib.test("introduce variable: the suggestion is selected, Enter takes it, typing replaces it", function()
-  for _, case in ipairs({
-    { "<CR>", "content" },
-    { "body<CR>", "body" },
-    { "<BS>x<CR>", "x" },
-    { "<End>Type<CR>", "contentType" },
-    { "paste", "pasted" },
-  }) do
-    local source = { "<?php", "function demo($request) {", "    return $request->getContent();", "}" }
-    local screen = editor(source, "$request->getContent()", "unused")
-    screen:exec("vim.ui.input = _G.original_variable_input")
-    screen:input("<D-M-v>")
-    h.wait(screen, function()
-      return screen:exec([[
+lib.test(
+  "introduce variable: the suggestion is selected, Enter takes it, typing replaces it",
+  function()
+    for _, case in ipairs({
+      { "<CR>", "content" },
+      { "body<CR>", "body" },
+      { "<BS>x<CR>", "x" },
+      { "<End>Type<CR>", "contentType" },
+      { "paste", "pasted" },
+    }) do
+      local source =
+        { "<?php", "function demo($request) {", "    return $request->getContent();", "}" }
+      local screen = editor(source, "$request->getContent()", "unused")
+      screen:exec("vim.ui.input = _G.original_variable_input")
+      screen:input("<D-M-v>")
+      h.wait(screen, function()
+        return screen:exec([[
         return vim.bo.filetype == 'snacks_input' and vim.fn.mode() == 'i'
           and #vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace('input-default-selection'), 0, -1, {}) == 1
       ]])
-    end, "the suggested name is not shown selected")
-    lib.eq({ "content" }, screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
-    if case[1] == "paste" then
-      screen:exec("vim.paste({ 'pasted' }, -1)")
-      screen:input("<CR>")
-    else
-      screen:input(case[1])
+      end, "the suggested name is not shown selected")
+      lib.eq({ "content" }, screen:exec("return vim.api.nvim_buf_get_lines(0, 0, -1, false)"))
+      if case[1] == "paste" then
+        screen:exec("vim.paste({ 'pasted' }, -1)")
+        screen:input("<CR>")
+      else
+        screen:input(case[1])
+      end
+      h.wait(screen, function()
+        return vim.deep_equal({
+          "<?php",
+          "function demo($request) {",
+          "    $" .. case[2] .. " = $request->getContent();",
+          "    return $" .. case[2] .. ";",
+          "}",
+        }, lines(screen))
+      end, "keys " .. case[1] .. " did not name the variable $" .. case[2])
+      screen:close()
     end
-    h.wait(screen, function()
-      return vim.deep_equal({
-        "<?php",
-        "function demo($request) {",
-        "    $" .. case[2] .. " = $request->getContent();",
-        "    return $" .. case[2] .. ";",
-        "}",
-      }, lines(screen))
-    end, "keys " .. case[1] .. " did not name the variable $" .. case[2])
-    screen:close()
   end
-end)
+)

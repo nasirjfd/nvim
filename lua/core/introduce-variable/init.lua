@@ -122,7 +122,8 @@ local function reads(node, lang, buf, names)
 end
 
 -- Identifiers that are not variables: `b` in `a.b`, keys, keyword-argument names.
-local NOT_VARIABLE_FIELDS = { property = true, field = true, attribute = true, key = true, method = true, label = true }
+local NOT_VARIABLE_FIELDS =
+  { property = true, field = true, attribute = true, key = true, method = true, label = true }
 local NAMED_KEYS = { keyword_argument = true, field = true, pair = true }
 
 -- The variable names used or declared in a scope (from the tree, so `timeout=` or `obj.total` do
@@ -132,7 +133,10 @@ local function variable_names(scope, lang, buf)
   local function walk(node)
     if lang.variables[node:type()] then
       local name, parent = field_in_parent(node), node:parent()
-      if not NOT_VARIABLE_FIELDS[name or ""] and not (name == "name" and parent and NAMED_KEYS[parent:type()]) then
+      if
+        not NOT_VARIABLE_FIELDS[name or ""]
+        and not (name == "name" and parent and NAMED_KEYS[parent:type()])
+      then
         names[vim.treesitter.get_node_text(node, buf)] = true
       end
     end
@@ -188,7 +192,11 @@ local function plan_for(buf, lang_name, lang, range)
   end
   local assigned = assigned_names(node, lang, buf)
   -- `a?.b` taken out of `a?.b.c()` would no longer stop the rest of the chain when `a` is missing.
-  if lang.lazy_children and lang.chain_fields and lang.chain_fields[field_in_parent(node) or ""] then
+  if
+    lang.lazy_children
+    and lang.chain_fields
+    and lang.chain_fields[field_in_parent(node) or ""]
+  then
     for part in node:iter_children() do
       if lang.lazy_children[part:type()] then
         return nil, "This selection cannot be moved without changing when it is evaluated"
@@ -201,6 +209,18 @@ local function plan_for(buf, lang_name, lang, range)
     local kind = parent:type()
     if lang.blocks[kind] then
       break
+    end
+    -- Only a primary if condition can move before its if. Never escape an unbraced
+    -- body or an elseif branch, where the expression is evaluated conditionally.
+    if lang.conditions and lang.conditions[kind] then
+      local container = parent:parent()
+      if
+        field_in_parent(statement) ~= "condition"
+        or not container
+        or not lang.blocks[container:type()]
+      then
+        return nil, "Select a primary if condition inside a statement body, not an unbraced branch"
+      end
     end
     -- Hoisting only one branch of a lazy expression would evaluate it unconditionally.
     local lazy = is_lazy(lang, parent)
@@ -228,7 +248,11 @@ local function plan_for(buf, lang_name, lang, range)
         earlier:named()
         and before
         and not assignment_target
-        and (contains(earlier, lang.effects) or (next(assigned) and reads(earlier, lang, buf, assigned)))
+        and (
+          contains(earlier, lang.effects) or (
+            next(assigned) and reads(earlier, lang, buf, assigned)
+          )
+        )
       then
         return nil, "Extracting this selection would change the order of evaluation"
       end
