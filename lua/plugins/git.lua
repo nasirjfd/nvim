@@ -314,6 +314,15 @@ return {
       selection_colors()
       vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = selection_colors })
 
+      -- Commit files below the graph should select rows just like the graph above them.
+      vim.api.nvim_create_autocmd("FileType", {
+        group = group,
+        pattern = "codediff-graph-details",
+        callback = function()
+          vim.opt_local.winhighlight:append({ CursorLine = "CodeDiffGraphCursorLine" })
+        end,
+      })
+
       -- Preview the file under the cursor as you move through the file list
       -- (no <CR> needed).
       local function preview_on_move(bufnr, panel)
