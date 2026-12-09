@@ -1,9 +1,15 @@
-# Font
 font-family = JetBrains Mono
+# font-family = Menlo
 font-size = 12
 adjust-cell-height = 15%
 theme = JetBrains Islands Dark
 
+# Disable programming ligatures
+#font-feature = -calt
+#font-feature = -liga
+#font-feature = -dlig
+
+#font-thicken = false
 
 # Create splits
 # keybind = super+d=new_split:right
