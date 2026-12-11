@@ -104,6 +104,43 @@ lib.test("gd on a declaration: without them yet, the list opens at once and fill
   screen:close()
 end)
 
+lib.test("references picker stays unbound even when the editor has scrollbind", function()
+  local screen = editor(3)
+  screen:exec([[
+    vim.cmd('set scrollbind')
+    _G.bound_editor = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_cursor(0, { 3, 30 })
+  ]])
+  screen:input("gd")
+  h.wait(screen, function()
+    return picker_count(screen) == 3
+  end, "the references picker did not load")
+  lib.eq(
+    { true, false, false, false },
+    screen:exec([[
+    local p = Snacks.picker.get({ source = 'lsp_references' })[1]
+    return { vim.wo[_G.bound_editor].scrollbind, vim.wo[p.input.win.win].scrollbind,
+      vim.wo[p.list.win.win].scrollbind, vim.wo[p.preview.win.win].scrollbind }
+  ]])
+  )
+  for _, step in ipairs({ { "<C-j>", 2 }, { "<C-j>", 3 }, { "<C-k>", 2 }, { "<C-k>", 1 } }) do
+    screen:input(step[1])
+    h.wait(screen, function()
+      return screen:exec(string.format(
+        [[
+        local p = Snacks.picker.get({ source = 'lsp_references' })[1]
+        local item = p:current()
+        return p.list.cursor == %d
+          and vim.api.nvim_win_get_cursor(p.list.win.win)[1] == p.list:idx2row(p.list.cursor)
+          and vim.api.nvim_win_get_cursor(p.preview.win.win)[1] == item.pos[1]
+      ]],
+        step[2]
+      ))
+    end, "reference highlight and preview did not follow the selection")
+  end
+  screen:close()
+end)
+
 lib.test("gd on a declaration with one usage goes there; on a usage gd still goes to the definition", function()
   local screen = editor(1)
   screen:exec("vim.api.nvim_win_set_cursor(0, { 3, 30 })")

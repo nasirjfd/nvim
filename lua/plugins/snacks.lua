@@ -389,15 +389,18 @@ return {
         end,
       },
       win = {
+        -- Picker windows must not scroll together even when opened from a scrollbound window.
         -- Close the picker on the first <Esc> instead of dropping to normal mode first
         -- <C-q> closes it too (snacks' default sends the results to the quickfix list and opens it)
         input = {
+          wo = { scrollbind = false },
           keys = {
             ["<Esc>"] = { "close_or_delete_word", mode = { "n", "i" } },
             ["<C-q>"] = { "close", mode = { "n", "i" } },
           },
         },
-        list = { keys = { ["<C-q>"] = "close" } },
+        list = { wo = { scrollbind = false }, keys = { ["<C-q>"] = "close" } },
+        preview = { wo = { scrollbind = false } },
       },
       sources = {
         -- English keys only: the Persian-layout copies of every shortcut (core/non-english-keyboard.lua) are left out
