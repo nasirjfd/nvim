@@ -60,8 +60,22 @@ if command -v glab >/dev/null; then
 fi
 node=$(command -v node 2>/dev/null || find "$HOME/.nvm/versions/node" -path '*/bin/node' -type f -perm -111 -print -quit 2>/dev/null)
 [[ -n $node ]] && ok "node" || fix "node missing: install an LTS release with nvm (nvm install --lts)"
+if [[ -n $node ]]; then
+  node_version=$("$node" --version | sed 's/^v//')
+  [[ $(printf '%s\n%s\n' 22.18.0 "$node_version" | sort -V | head -1) == 22.18.0 ]] &&
+    ok "node $node_version (>= 22.18.0, OpenCode plugin tests)" ||
+    fix "Node.js >= 22.18.0 required for plugin tests: nvm install --lts"
+fi
 
 print "== OpenCode"
+if command -v opencode >/dev/null; then
+  oc_version=$(opencode --version 2>/dev/null | sed 's/^opencode v//')
+  [[ $(printf '%s\n%s\n' 2.5.1 "$oc_version" | sort -V | head -1) == 2.5.1 ]] &&
+    ok "OpenCode $oc_version (>= 2.5.1, Neovim TUI plugin)" ||
+    fix "OpenCode >= 2.5.1 required: update OpenCode"
+else
+  fix "OpenCode missing: install OpenCode >= 2.5.1 from https://opencode.ai"
+fi
 opencode_config=${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json
 if jq -e '((.agents | has("sol-deepseek") | not) or .agents["sol-deepseek"].mode == "primary")
     and (.agents | has("sol-orchestrator") | not)' "$opencode_config" >/dev/null 2>&1; then
@@ -80,6 +94,13 @@ if jq -e --slurpfile profile "$REPO/opencode/sol-luna.json" \
   ok "OpenCode defaults to Sol–Luna on Build with external directory access"
 else
   fix "OpenCode Sol-Luna setup in $opencode_config: zsh $REPO/opencode/install.sh (see opencode/README.md)"
+fi
+nvim_refs=${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/nvim-references
+if same "$REPO/opencode/nvim-references/tui.ts" "$nvim_refs/tui.ts" &&
+   same "$REPO/opencode/nvim-references/references.mjs" "$nvim_refs/references.mjs"; then
+  ok "OpenCode Neovim reference picker installed"
+else
+  fix "OpenCode Neovim reference picker: zsh $REPO/opencode/install-nvim.sh (then /reload)"
 fi
 
 print "== plugins (installed = lazy-lock.json)"

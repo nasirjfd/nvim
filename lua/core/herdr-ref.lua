@@ -1,5 +1,8 @@
 -- Send a Git or @file#Lstart-end reference to the herdr pane labelled "claude".
 local M = {}
+if not vim.env.NVIM_CONFIG_TESTS then
+  require("core.herdr-open").setup()
+end
 
 local script = vim.fn.expand("~/.config/herdr/send-ref.sh")
 
