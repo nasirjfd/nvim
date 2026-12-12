@@ -88,6 +88,8 @@ export function check() {
   if (JSON.stringify(stamp(target)) !== fs.readFileSync(path.join(target, "bin/build.json"), "utf8"))
     throw new Error("Rebuild the native speech helper on this machine")
   fs.accessSync("/usr/bin/say", fs.constants.X_OK)
+  fs.accessSync("/usr/bin/python3", fs.constants.X_OK)
+  fs.accessSync("/bin/launchctl", fs.constants.X_OK)
   for (const name of ["@opencode/plugin", "@opentui/solid", "solid-js"])
     fs.accessSync(path.join(target, "node_modules", name, "package.json"))
   for (const name of [

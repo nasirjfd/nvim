@@ -39,6 +39,31 @@ On `/reload`, the speech UI waits briefly for the server's voice-state RPC
 registration before registering its controls. A temporary reload-time RPC
 failure must not silently remove the F-key shortcuts.
 
+### Siri voices inside Herdr
+
+Herdr's persistent server can place child processes in the macOS `Background`
+bootstrap context. On macOS 27.2.1 (26B131), native `say` using the default
+Siri Aaron voice was reproduced aborting there with `EPERM` opening its BNNS
+model. The same synthesis succeeds in `Aqua`; the exact access-control
+mechanism is not established.
+
+The package's `say-aqua.py` checks `launchctl managername`. In `Background`,
+it submits a unique, temporary job to `gui/<current uid>` and synthesizes
+through `/usr/bin/say` there. In other contexts it executes `say` directly.
+No PATH wrapper, Full Disk Access, global LaunchAgent, voice download, or
+Herdr server-context change is needed. The current GUI login must be available.
+Text goes through a private temporary stdin file, arguments remain separate,
+and the job and temporary files are removed on completion, failure or
+cancellation. Synthesis is bounded to 120 seconds. Speed, system-default voice,
+F6 enable/disable, F8 pause/resume and slash commands remain unchanged.
+
+On another Mac, pull and run `zsh opencode/sync.sh`, then `/reload`.
+`machine/check.sh` verifies the installed adapter bytes and the system
+`/usr/bin/python3` and `launchctl`; it does not copy Siri models or voice
+preferences. Choose the default Siri voice independently on each Mac.
+This adapts the working `~/.local/bin/say` workaround without depending on it;
+it does not claim to fix Herdr's underlying launch-context handling.
+
 `machine/check.sh` verifies the installed sources, patch, dependency lock,
 native build fingerprint, shared options and command adapter, and flags any
 remaining model dependencies inside the local package. To update,

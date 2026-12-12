@@ -48,7 +48,8 @@ export function prepareWav(wav, config) {
 
 export function synthesize(job, file, spawnProcess = spawn) {
   return new Promise((resolve, reject) => {
-    const child = spawnProcess("/usr/bin/say", sayArgs(job.config, file), {
+    const adapter = fileURLToPath(new URL("./say-aqua.py", import.meta.url))
+    const child = spawnProcess("/usr/bin/python3", [adapter, ...sayArgs(job.config, file)], {
       stdio: ["pipe", "ignore", "pipe"],
     })
     job.child = child

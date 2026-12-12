@@ -93,9 +93,9 @@ else
   fix "Continuous OpenCode speech requires macOS and Swift: xcode-select --install"
 fi
 if [[ -n $node ]] && "$node" "$REPO/opencode/spoken-replies/manage.mjs" check >/dev/null 2>&1; then
-  ok "OpenCode macOS say, continuous playback and slash commands installed (no local model)"
+  ok "OpenCode macOS say with Aqua/Siri adapter, continuous playback and slash commands installed"
 else
-  fix "OpenCode macOS say setup or retired model still installed: zsh $REPO/opencode/sync.sh (Node >= 22.18.0 with npm and Swift; then /reload)"
+  fix "OpenCode say/Aqua adapter outdated or retired model installed: zsh $REPO/opencode/sync.sh (macOS /usr/bin/python3, launchctl, Node >= 22.18.0 with npm and Swift; then /reload)"
 fi
 if jq -e '((.agents | has("sol-deepseek") | not) or .agents["sol-deepseek"].mode == "primary")
     and (.agents | has("sol-orchestrator") | not)' "$opencode_config" >/dev/null 2>&1; then

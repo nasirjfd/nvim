@@ -8,7 +8,7 @@ export const source = path.dirname(fileURLToPath(import.meta.url))
 export const digest = (data) => createHash("sha256").update(data).digest("hex")
 const upstreamTuiHash = "77c16b8d32ddb3cf4e7c54f563d11722a25f1624f0661c9c2dbc3d9272a8c385"
 const upstreamArchiveHash = "eg0vHf1mszd+qCEtRI2Gpq4+CcqZZl1x7uBtUWvmQ0CkbaX/AXJ6PjizIv76Y8HsY/tHmp5JidPN6XLzqYv78A=="
-export const localFiles = ["continuous-player.mjs", "say-voices.mjs", "say-helper.mjs", "voice-ready.mjs"]
+export const localFiles = ["continuous-player.mjs", "say-voices.mjs", "say-helper.mjs", "voice-ready.mjs", "say-aqua.py"]
 const voiceListStart = "var VOICE_CHOICES = ["
 const voiceListEnd = "function createVoiceSelectionController("
 const modelName = ['"onnx-community/Kokoro-82M-v1.0-ONNX"', '"macOS say"']
