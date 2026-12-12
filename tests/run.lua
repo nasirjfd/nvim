@@ -1,6 +1,6 @@
 -- Run with:  tests/run.sh [options] [name filter]     (nvim -l tests/run.lua)
 --
---   tests/run.sh                 every spec, in parallel workers (the default; about a minute)
+--   tests/run.sh                 every spec, in parallel workers (at most four by default)
 --   tests/run.sh "http pane"     only the tests whose name contains the text
 --   tests/run.sh --changed       only the specs related to the files changed since HEAD (and new files)
 --   tests/run.sh --serial        one process, one spec after the other (the old way; for debugging)
@@ -111,6 +111,8 @@ local function changed_specs()
     "^lua/core/lazy%.lua$",
     "^lua/plugins/",
     "^tests/[^/]+%.lua$",
+    "^tests/run%.sh$",
+    "^tests/supervise%.py$",
     "^lazy%-lock%.json$",
   }
   local picked = {}
@@ -182,9 +184,9 @@ end
 -- ── parallel: workers, each a set of spec files of about the same total duration ────────────────
 local durations = read_durations()
 local cpus = #(vim.uv.cpu_info() or {}) > 0 and #vim.uv.cpu_info() or 4
--- the workers mostly wait on their editors (measured: about 4 of 10 cores busy), so a few more
--- than the cores; past that, timing-sensitive specs start to fail
-local jobs = math.max(1, math.min(opts.jobs or math.max(2, cpus + 2), #files))
+-- Bound the default as well as the pre-push run: extra editors cost RAM and can
+-- starve timing-sensitive RPCs. --jobs remains available for explicit overrides.
+local jobs = math.max(1, math.min(opts.jobs or math.min(4, cpus), #files))
 local sorted = vim.deepcopy(files)
 local function cost(file)
   return durations[vim.fn.fnamemodify(file, ":t")] or 5000
@@ -293,9 +295,13 @@ end
 for _ = 1, jobs do
   spawn()
 end
-vim.wait(30 * 60 * 1000, function()
+local finished = vim.wait(30 * 60 * 1000, function()
   return running == 0 and next_part > #parts
 end, 50)
+if not finished then
+  failed = failed + 1
+  failures[#failures + 1] = "test run timed out; the supervisor will stop remaining workers"
+end
 
 -- remember how long each file took, for balancing the next run (a full run only: a filter or a subset
 -- does not measure whole files)

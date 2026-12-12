@@ -47,7 +47,7 @@ fi
 print "== tools"
 typeset -A pkg=(rg ripgrep magick imagemagick gs ghostscript)
 # magick + gs: Snacks' image viewer turns PDFs (and heic, video frames...) into images with them
-for cmd in nvim git glab jq fd rg tree-sitter fribidi herdr stylua luacheck magick gs; do
+for cmd in nvim git glab jq fd rg tree-sitter fribidi herdr stylua luacheck magick gs python3; do
   command -v $cmd >/dev/null && ok "$cmd" || fix "$cmd missing: brew install ${pkg[$cmd]:-$cmd}"
 done
 if command -v glab >/dev/null; then

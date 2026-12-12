@@ -5,10 +5,15 @@ local M = {}
 
 local open_screens = {}
 lib.on_cleanup(function()
+  local errors = {}
   for _, screen in ipairs(open_screens) do
-    pcall(screen.close, screen)
+    local ok, err = pcall(screen.close, screen)
+    if not ok then
+      errors[#errors + 1] = tostring(err)
+    end
   end
   open_screens = {}
+  assert(#errors == 0, table.concat(errors, "\n"))
 end)
 
 function M.tmpdir()

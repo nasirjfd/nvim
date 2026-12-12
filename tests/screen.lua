@@ -66,12 +66,21 @@ function Screen:_redraw(events)
 end
 
 function Screen.new(width, height, cwd, extra_args)
-  local self = setmetatable({ next_id = 0, responses = {}, grid = {}, highlights = {}, flushes = 0, stderr = "" }, Screen)
+  local self = setmetatable(
+    { next_id = 0, responses = {}, grid = {}, highlights = {}, flushes = 0, stderr = "" },
+    Screen
+  )
   self.stdin, self.stdout, self.errpipe = uv.new_pipe(false), uv.new_pipe(false), uv.new_pipe(false)
   local err
   self.process, err = uv.spawn(vim.v.progpath, {
     -- the real configuration, in a Neovim whose screen we can read
-    args = vim.list_extend({ "--embed", "-u", vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/init.lua", "-i", "NONE" }, extra_args or {}),
+    args = vim.list_extend({
+      "--embed",
+      "-u",
+      vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h") .. "/init.lua",
+      "-i",
+      "NONE",
+    }, extra_args or {}),
     cwd = cwd or vim.fn.getcwd(),
     env = (function()
       local env = { "NVIM_CONFIG_TESTS=1" }
@@ -120,7 +129,10 @@ function Screen.new(width, height, cwd, extra_args)
   end)
 
   local ok, start_error = pcall(function()
-    self:request("nvim_ui_attach", { width or 100, height or 30, { rgb = true, ext_linegrid = true } })
+    self:request(
+      "nvim_ui_attach",
+      { width or 100, height or 30, { rgb = true, ext_linegrid = true } }
+    )
     self:exec([[
       vim.o.showmode = false
     ]])
@@ -142,7 +154,15 @@ function Screen:request(method, args)
   end, 1)
   local response = self.responses[id]
   self.responses[id] = nil
-  assert(ready and response and not self.error, string.format("RPC %s failed: %s\n%s", method, tostring(self.error or self.exit_code or "timeout"), self.stderr))
+  assert(
+    ready and response and not self.error,
+    string.format(
+      "RPC %s failed: %s\n%s",
+      method,
+      tostring(self.error or self.exit_code or "timeout"),
+      self.stderr
+    )
+  )
   assert(response[3] == vim.NIL, string.format("RPC %s: %s", method, vim.inspect(response[3])))
   if response[4] ~= vim.NIL then
     return response[4]
@@ -199,7 +219,10 @@ function Screen:await(predicate, message, timeout)
 end
 
 function Screen:wait_for(predicate, message)
-  assert(poll(self, predicate, 10000), (message or "Embedded Neovim did not become ready") .. "\n" .. self.stderr)
+  assert(
+    poll(self, predicate, 10000),
+    (message or "Embedded Neovim did not become ready") .. "\n" .. self.stderr
+  )
   self:flush()
 end
 
@@ -222,14 +245,20 @@ end
 
 function Screen:expect_rows(row, col, expected, label)
   for index, text in ipairs(expected) do
-    assert.equals(text, self:text(row + index - 1, col, vim.fn.strdisplaywidth(text)), string.format("%s, display row %d", label or "screen", index))
+    assert.equals(
+      text,
+      self:text(row + index - 1, col, vim.fn.strdisplaywidth(text)),
+      string.format("%s, display row %d", label or "screen", index)
+    )
   end
 end
 
 function Screen:close()
   if self.process and not self.process:is_closing() then
     if self.exit_code == nil then
-      self.stdin:write(vim.mpack.encode({ 0, self.next_id + 1, "nvim_command", { "qa!" } }))
+      pcall(function()
+        self.stdin:write(vim.mpack.encode({ 0, self.next_id + 1, "nvim_command", { "qa!" } }))
+      end)
       if not vim.wait(2000, function()
         return self.exit_code ~= nil
       end, 10) then
@@ -237,6 +266,15 @@ function Screen:close()
         vim.wait(2000, function()
           return self.exit_code ~= nil
         end, 10)
+      end
+      if self.exit_code == nil then
+        self.process:kill("sigkill")
+        assert(
+          vim.wait(2000, function()
+            return self.exit_code ~= nil
+          end, 10),
+          "Embedded Neovim survived SIGKILL"
+        )
       end
     end
     self.process:close()

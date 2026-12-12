@@ -88,7 +88,11 @@ function M.run(filter)
       vim.env.XDG_CACHE_HOME = cache
       local ok, err = xpcall(t.fn, debug.traceback)
       for _, cleanup in ipairs(M.cleanups) do
-        pcall(cleanup)
+        local cleaned, cleanup_error = pcall(cleanup)
+        if not cleaned then
+          ok = false
+          err = tostring(err or "") .. "\nCleanup failed: " .. tostring(cleanup_error)
+        end
       end
       local ms = math.floor((vim.uv.hrtime() - t0) / 1e6)
       vim.fn.delete(state, "rf")
