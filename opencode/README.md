@@ -35,6 +35,10 @@ speech; `/tts-stop` clears playback without disabling it. Old Kokoro-specific
 model, cache and helper launch options
 do not control the macOS backend.
 
+On `/reload`, the speech UI waits briefly for the server's voice-state RPC
+registration before registering its controls. A temporary reload-time RPC
+failure must not silently remove the F-key shortcuts.
+
 `machine/check.sh` verifies the installed sources, patch, dependency lock,
 native build fingerprint, shared options and command adapter, and flags any
 remaining model dependencies inside the local package. To update,

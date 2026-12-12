@@ -11,6 +11,7 @@ import { mergeConfig, options, packagePath } from "./manage.mjs"
 import { patchTui, edits, build } from "./build.mjs"
 import { ContinuousPlayer } from "./continuous-player.mjs"
 import { parseVoices } from "./say-voices.mjs"
+import { waitForVoiceState } from "./voice-ready.mjs"
 import { registerCommands } from "../spoken-replies-commands/commands.mjs"
 
 test("speech sync preserves models, agents, unrelated plugins and custom options", () => {
@@ -40,6 +41,29 @@ test("speech sync preserves models, agents, unrelated plugins and custom options
   assert.deepEqual(mergeConfig(result, "/unused"), result)
   assert.deepEqual(mergeConfig({}, "/unused").plugins, [{ package: packagePath, options }])
   assert.throws(() => mergeConfig({ plugins: "bad" }), /array/)
+})
+
+test("reload waits for the voice RPC instead of silently removing all speech shortcuts", async () => {
+  const location = { directory: "/project" }
+  let calls = 0
+  let waits = 0
+  const voice = {
+    async getEnabled(input, scope) {
+      assert.deepEqual(input, {})
+      assert.deepEqual(scope, { location })
+      if (++calls < 3) throw { name: "RpcError", message: "RPC not registered" }
+      return { enabled: false }
+    },
+  }
+  assert.deepEqual(await waitForVoiceState(voice, location, {
+    sleep: async () => { waits++ },
+  }), { enabled: false })
+  assert.equal(calls, 3)
+  assert.equal(waits, 2)
+  const permanent = new Error("unavailable")
+  await assert.rejects(waitForVoiceState({
+    getEnabled: async () => { throw permanent },
+  }, location, { attempts: 2, sleep: async () => {} }), (error) => error === permanent)
 })
 
 test("config writes are idempotent, preserve permissions and refuse invalid JSON/JSONC", (t) => {
