@@ -1,10 +1,11 @@
 #!/bin/sh
-# Never push a failing configuration: the whole suite runs (in parallel, about a minute) before every push.
+# Never push a failing configuration: every spec runs before every push.
+# Bound concurrency: CPU+2 workers caused editor RPC timeouts on this machine.
 # Enabled once per clone with:  git config core.hooksPath .githooks
 # Skip only in an emergency:     git push --no-verify
 cd "$(git rev-parse --show-toplevel)" || exit 1
 echo "pre-push: running tests/run.sh ..."
-if ! tests/run.sh > /tmp/nvim-config-pre-push.log 2>&1; then
+if ! tests/run.sh --jobs 4 > /tmp/nvim-config-pre-push.log 2>&1; then
   sed -n '/^Failures:/,$p' /tmp/nvim-config-pre-push.log
   echo "pre-push: tests failed, push refused (full log: /tmp/nvim-config-pre-push.log)"
   exit 1
