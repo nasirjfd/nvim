@@ -28,6 +28,15 @@ The user works on this config from more than one machine; every machine must end
 
 ## OpenCode agents
 
+OpenCode speech and clickable file links are also managed here. On each machine,
+run `zsh opencode/sync.sh` whenever `machine/check.sh` reports the TTS or
+file-link integration missing/outdated. It installs the pinned Spoken Replies
+CoreAudio patch, its slash commands, removes the incompatible V1 TTS registration,
+and installs the Neovim click adapter. It preserves agents, models, credentials
+and unrelated settings. See `opencode/README.md` for prerequisites, `/reload`,
+the `nvim` pane label, and first-use local-session confirmation. Do not copy
+another machine's binary, package-cache symlinks, voice/model caches or credentials.
+
 In `~/.config/opencode/opencode.json` (or `$XDG_CONFIG_HOME/opencode/opencode.json`), rename the `agents` key `sol-orchestrator` to `sol-deepseek` if present, and keep the primary agent's existing definition and the `deepseek-worker` subagent unchanged. If both keys already exist, compare their definitions before removing the old key.
 
 Install the Sol–Luna profile on the default Build agent with `zsh opencode/install.sh`. The source of truth is `opencode/sol-luna.json`: Sol (`openai/gpt-6.1-sol`) orchestrates and can edit outside the workspace, while the read-only Luna worker (`openai/gpt-6-luna#high`) researches and reviews. Preserve unrelated settings and any existing DeepSeek agents; do not create a DeepSeek profile on machines that do not have one. See `opencode/README.md` for switching an existing session to Build.

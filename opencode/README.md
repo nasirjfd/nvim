@@ -1,5 +1,63 @@
 # Sol orchestrator + Luna High worker
 
+## Sync speech and file-link clicks on another Mac
+
+After pulling this repo, run `machine/check.sh` and fix its reports. For speech
+and file links together, run **`zsh opencode/sync.sh`**, then `/reload` in
+OpenCode. Agents syncing this repo must do this when the check reports either
+integration missing or outdated. This command does not change models, agents,
+credentials, unrelated plugins or other settings.
+
+Prerequisites: OpenCode >= 2.5.1, Node.js >= 22.18.0 with npm
+(`nvm install --lts`), Apple Command Line Tools (`xcode-select --install`),
+and the repo's existing herdr/Neovim setup. Continuous playback is macOS-only;
+the installer reports an error on other systems, not a silent fallback.
+
+The speech installer downloads the exact npm dependency tree in
+`spoken-replies/package-lock.json`, applies the reviewable patch in `build.mjs`
+to Spoken Replies **1.0.10**, and compiles `coreaudio-player.swift` locally.
+It preserves the upstream MIT license. No compiled binary, `node_modules`,
+package-cache symlink, model cache, account data or credentials are committed.
+The installed package owns its dependencies instead of pointing into OpenCode's
+temporary npm cache.
+
+One CoreAudio stream schedules audio and pauses continuously, with three
+segments prepared ahead and a 30-second idle release. Shared playback options
+are in `spoken-replies/options.json`. Voice/speed and enabled-state UI choices
+remain per-machine; the upstream defaults are `af_heart` and speed `1`.
+Kokoro downloads its model on first speech, so first use needs network access
+and may take time. `/tts-on` enables speech, `/tts-off` disables/stops it, and
+`/tts-stop` dispatches the upstream play/pause action. Native voice controls
+and F-key shortcuts remain available.
+
+`machine/check.sh` verifies the installed sources, patch, dependency lock,
+native build fingerprint, shared options and command adapter. To update,
+change the repo source and rerun `sync.sh`; do not edit installed copies.
+Installers refuse JSONC rather than deleting comments: merge the documented
+plugin entry/options by hand when a machine uses JSONC. JSONC remains a blocker
+for automated installation/checking; an agent must report it and handle that
+machine's manual setup separately, never overwrite it or claim it is in sync.
+
+The equivalent server plugin registration is:
+
+```json
+{
+  "plugins": [{
+    "package": "./local-packages/spoken-replies-continuous",
+    "options": {
+      "normalPauseMs": 100,
+      "sentencePauseMs": 50,
+      "streamFlushChars": 80,
+      "trimSilenceThreshold": 0
+    }
+  }]
+}
+```
+
+Merge this entry into the existing plugin list; do not replace the entire config.
+
+### Agent profile (separate from speech/file-link sync)
+
 Run `zsh opencode/install.sh`. The default **Build** agent uses the Sol–Luna
 profile. In an existing session, select **Build** if another agent is active.
 OpenCode stores the session model separately, so switching agents doesn't
@@ -14,6 +72,15 @@ commands require approval and its instructions allow only read-only commands.
 The installer preserves other JSON settings and agents. It stops if a JSONC
 config exists so comments and unrelated configuration are not overwritten.
 The profile in `sol-luna.json` is the shared source of truth for both machines.
+
+## Failed V1 TTS plugin is retired
+
+`@semirhuduti/opencode-tts-voice` 0.6.0 exports V1 `server`/`tui`
+definitions, which OpenCode V2 rejects before initialization. Remove its global
+registration on every machine with `zsh opencode/remove-retired-tts.sh`, then
+`/reload` if needed. The script preserves unrelated settings and plugins and
+refuses to overwrite JSONC. `machine/check.sh` detects remaining registrations.
+The compatible Spoken Replies replacement above is installed by `sync.sh`.
 
 ## Click file links to open Neovim
 

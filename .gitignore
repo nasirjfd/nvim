@@ -6,3 +6,6 @@
 
 # test scheduler timings (tests/run.lua), per machine
 /tests/.durations.json
+
+# OpenCode speech dependencies are installed from the committed npm lockfile.
+/opencode/spoken-replies/node_modules/

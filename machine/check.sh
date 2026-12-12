@@ -77,6 +77,26 @@ else
   fix "OpenCode missing: install OpenCode >= 2.5.1 from https://opencode.ai"
 fi
 opencode_config=${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json
+if zsh "$REPO/opencode/remove-retired-tts.sh" --check >/dev/null 2>&1; then
+  ok "Retired V1 OpenCode TTS plugin is not configured"
+else
+  fix "Remove failed V1 TTS plugin: zsh $REPO/opencode/remove-retired-tts.sh (JSONC: remove its entry manually), then /reload"
+fi
+if command -v npm >/dev/null || [[ -n $node && -x ${node:h}/npm ]]; then
+  ok "npm (pinned OpenCode speech dependencies)"
+else
+  fix "npm missing: nvm install --lts (Node.js >= 22.18.0 with npm)"
+fi
+if [[ $(uname -s) == Darwin ]] && xcrun --find swiftc >/dev/null 2>&1; then
+  ok "Swift compiler (native continuous speech helper)"
+else
+  fix "Continuous OpenCode speech requires macOS and Swift: xcode-select --install"
+fi
+if [[ -n $node ]] && "$node" "$REPO/opencode/spoken-replies/manage.mjs" check >/dev/null 2>&1; then
+  ok "OpenCode continuous Spoken Replies, native helper, options and slash commands installed"
+else
+  fix "OpenCode TTS setup: zsh $REPO/opencode/sync.sh (macOS; Node >= 22.18.0 with npm; xcode-select --install if Swift is missing; then /reload)"
+fi
 if jq -e '((.agents | has("sol-deepseek") | not) or .agents["sol-deepseek"].mode == "primary")
     and (.agents | has("sol-orchestrator") | not)' "$opencode_config" >/dev/null 2>&1; then
   ok "Any existing OpenCode DeepSeek profile keeps its current name"

@@ -1,0 +1,6 @@
+{
+  "normalPauseMs": 100,
+  "sentencePauseMs": 50,
+  "streamFlushChars": 80,
+  "trimSilenceThreshold": 0
+}
