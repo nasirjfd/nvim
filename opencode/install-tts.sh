@@ -31,7 +31,10 @@ cleanup() {
 trap cleanup EXIT
 cp "$src/package.json" "$src/package-lock.json" "$stage/"
 (cd "$stage" && npm ci --omit=dev --no-audit --no-fund)
-node "$src/build.mjs" build "$stage"
+npm pack '@scotteza/opencode-spoken-replies@1.0.10' --ignore-scripts --silent --pack-destination "$stage"
+archive=$stage/scotteza-opencode-spoken-replies-1.0.10.tgz
+node "$src/build.mjs" build "$stage" "$archive"
+rm "$archive"
 swiftc -O "$stage/bin/coreaudio-player.swift" -o "$stage/bin/coreaudio-player"
 node "$src/build.mjs" stamp "$stage"
 [[ ! -e $target ]] || mv "$target" "$backup"
@@ -41,4 +44,4 @@ cp "$repo/opencode/spoken-replies-commands/"{commands.mjs,index.js,tui.js} "$dir
 node "$src/manage.mjs" configure
 node "$src/manage.mjs" check
 rm -rf "$backup"
-print "Installed continuous Spoken Replies and /tts-on, /tts-off, /tts-stop. Use /reload."
+print "Installed macOS say with continuous speech and /tts-on, /tts-off, /tts-stop. Use /reload."

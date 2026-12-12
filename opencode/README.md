@@ -13,25 +13,29 @@ Prerequisites: OpenCode >= 2.5.1, Node.js >= 22.18.0 with npm
 and the repo's existing herdr/Neovim setup. Continuous playback is macOS-only;
 the installer reports an error on other systems, not a silent fallback.
 
-The speech installer downloads the exact npm dependency tree in
-`spoken-replies/package-lock.json`, applies the reviewable patch in `build.mjs`
-to Spoken Replies **1.0.10**, and compiles `coreaudio-player.swift` locally.
-It preserves the upstream MIT license. No compiled binary, `node_modules`,
-package-cache symlink, model cache, account data or credentials are committed.
-The installed package owns its dependencies instead of pointing into OpenCode's
-temporary npm cache.
+The speech installer fetches the hash-pinned Spoken Replies **1.0.10** archive
+for its UI and server entry points only, applies `spoken-replies/build.mjs`,
+and compiles `coreaudio-player.swift` locally. It preserves the upstream MIT
+license. The npm lockfile installs only UI dependencies, not the upstream
+speech engine. The staged upgrade replaces the old local package, including
+the Kokoro model inside it. It does not touch external/shared model caches.
+No compiled binary, `node_modules`, account data or credentials are committed.
 
 One CoreAudio stream schedules audio and pauses continuously, with three
 segments prepared ahead and a 30-second idle release. Shared playback options
-are in `spoken-replies/options.json`. Voice/speed and enabled-state UI choices
-remain per-machine; the upstream defaults are `af_heart` and speed `1`.
-Kokoro downloads its model on first speech, so first use needs network access
-and may take time. `/tts-on` enables speech, `/tts-off` disables/stops it, and
-`/tts-stop` dispatches the upstream play/pause action. Native voice controls
-and F-key shortcuts remain available.
+are in `spoken-replies/options.json`. Speech uses macOS `say` and needs no
+first-use model download. **Choose voice** lists the Mac's voices and can
+preview them; old Kokoro voice selections fall back to the system voice.
+Voice, speed and enabled-state UI choices remain per-machine. Speed `1×`
+uses 175 words per minute; Ctrl+F6 slows it down and Ctrl+F7 speeds it up.
+F5 replays from history, F6 stops, F7 replays the latest reply, and F8 toggles
+speech. Ctrl+F9 opens the voice menu. `/tts-on`, `/tts-off`, and `/tts-stop`
+remain available. Old Kokoro-specific model, cache and helper launch options
+do not control the macOS backend.
 
 `machine/check.sh` verifies the installed sources, patch, dependency lock,
-native build fingerprint, shared options and command adapter. To update,
+native build fingerprint, shared options and command adapter, and flags any
+remaining model dependencies inside the local package. To update,
 change the repo source and rerun `sync.sh`; do not edit installed copies.
 Installers refuse JSONC rather than deleting comments: merge the documented
 plugin entry/options by hand when a machine uses JSONC. JSONC remains a blocker

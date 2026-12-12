@@ -1,6 +1,6 @@
 {
   "name": "@local/opencode-spoken-replies-continuous",
-  "version": "1.0.10-local.1",
+  "version": "1.0.10-local.2",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,12 +8,11 @@
     "./tui": "./dist/tui-plugin.js"
   },
   "dependencies": {
-    "@scotteza/opencode-spoken-replies": "1.0.10"
+    "@opencode/plugin": "2.3.2",
+    "@opentui/solid": "0.8.4",
+    "solid-js": "1.9.17"
   },
   "overrides": {
-    "@huggingface/transformers": {
-      "sharp": "0.35.5"
-    },
     "glob@>=9 <14.0.2": "14.0.6",
     "minimatch@>=7 <11.0.1": "11.0.9"
   }

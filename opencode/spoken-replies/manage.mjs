@@ -2,8 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import os from "node:os"
 import { fileURLToPath } from "node:url"
-import { createRequire } from "node:module"
-import { source, upstream, stamp } from "./build.mjs"
+import { localFiles, source, stamp } from "./build.mjs"
 
 export const packagePath = "./local-packages/spoken-replies-continuous"
 export const options = JSON.parse(fs.readFileSync(path.join(source, "options.json")))
@@ -74,14 +73,6 @@ function equal(a, b) {
   if (!fs.readFileSync(a).equals(fs.readFileSync(b))) throw new Error(`Outdated speech file: ${b}`)
 }
 
-function* files(dir, prefix = "") {
-  for (const entry of fs.readdirSync(path.join(dir, prefix), { withFileTypes: true })) {
-    const name = path.join(prefix, entry.name)
-    if (entry.isDirectory()) yield* files(dir, name)
-    else yield name
-  }
-}
-
 export function check() {
   const target = path.join(configDir, packagePath)
   const config = readConfig()
@@ -89,24 +80,23 @@ export function check() {
     throw new Error("Speech plugin registration/options need syncing")
   for (const file of ["package.json", "package-lock.json"])
     equal(path.join(source, file), path.join(target, file))
-  const { dir, tui } = upstream(target)
-  for (const file of files(path.join(dir, "dist"))) {
-    if (file === "tui-plugin.js") {
-      if (fs.readFileSync(path.join(target, "dist", file), "utf8") !== tui)
-        throw new Error("Continuous playback patch needs syncing")
-    } else equal(path.join(dir, "dist", file), path.join(target, "dist", file))
-  }
-  equal(path.join(source, "continuous-player.mjs"), path.join(target, "dist/continuous-player.mjs"))
+  for (const file of localFiles)
+    equal(path.join(source, file), path.join(target, "dist", file))
   equal(path.join(source, "coreaudio-player.swift"), path.join(target, "bin/coreaudio-player.swift"))
   equal(path.join(source, "LICENSE"), path.join(target, "LICENSE"))
   fs.accessSync(path.join(target, "bin/coreaudio-player"), fs.constants.X_OK)
   if (JSON.stringify(stamp(target)) !== fs.readFileSync(path.join(target, "bin/build.json"), "utf8"))
     throw new Error("Rebuild the native speech helper on this machine")
-  for (const name of ["kokoro-js", "@huggingface/transformers"])
+  fs.accessSync("/usr/bin/say", fs.constants.X_OK)
+  for (const name of ["@opencode/plugin", "@opentui/solid", "solid-js"])
     fs.accessSync(path.join(target, "node_modules", name, "package.json"))
-  const require = createRequire(path.join(target, "package.json"))
-  if (!require("onnxruntime-node").listSupportedBackends().some((backend) => backend.name === "cpu"))
-    throw new Error("Speech inference CPU backend is unavailable")
+  for (const name of [
+    "@scotteza/opencode-spoken-replies", "kokoro-js", "@huggingface/transformers",
+    "onnxruntime-node", "onnxruntime-web", "onnxruntime-common",
+  ]) {
+    if (fs.existsSync(path.join(target, "node_modules", name)))
+      throw new Error(`Retired model dependency still installed: ${name}`)
+  }
   for (const file of ["commands.mjs", "index.js", "tui.js"])
     equal(path.join(commands, file), path.join(configDir, "plugins/spoken-replies-commands", file))
 }

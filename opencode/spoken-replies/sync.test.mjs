@@ -8,8 +8,9 @@ import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { PassThrough, Writable } from "node:stream"
 import { mergeConfig, options, packagePath } from "./manage.mjs"
-import { patchTui, edits } from "./build.mjs"
+import { patchTui, edits, build } from "./build.mjs"
 import { ContinuousPlayer } from "./continuous-player.mjs"
+import { parseVoices } from "./say-voices.mjs"
 import { registerCommands } from "../spoken-replies-commands/commands.mjs"
 
 test("speech sync preserves models, agents, unrelated plugins and custom options", () => {
@@ -71,11 +72,32 @@ test("config writes are idempotent, preserve permissions and refuse invalid JSON
 })
 
 test("continuous playback patch checks every anchor and refuses unexpected upstream", () => {
-  const fixture = edits.map(([before]) => before).join("\n")
+  const fixture = `var VOICE_CHOICES = ["old voice"];\nfunction createVoiceSelectionController(\n${
+    edits.map(([before]) => before).join("\n")
+  }`
   const patched = patchTui(fixture)
   for (const [, after] of edits) assert.ok(patched.includes(after), after)
+  assert.doesNotMatch(patched, /old voice|af_heart|voice\.gender/)
   assert.throws(() => patchTui(patched), /anchor changed/)
   assert.throws(() => patchTui("unrecognized upstream"), /anchor changed/)
+})
+
+test("macOS voice choices preserve names and locales and always include the system default", () => {
+  assert.deepEqual(parseVoices(
+    "Flo (Grandma)         en_US    # Hi\nAmélie              fr_CA    # Allô\ninvalid\n",
+  ), [
+    { id: "System default", name: "System default", accent: "macOS" },
+    { id: "Flo (Grandma)", name: "Flo (Grandma)", accent: "en_US" },
+    { id: "Amélie", name: "Amélie", accent: "fr_CA" },
+  ])
+})
+
+test("speech installs only runtime UI dependencies and rejects unpinned upstream archives", () => {
+  const lock = JSON.parse(fs.readFileSync(new URL("./package-lock.json", import.meta.url)))
+  for (const name of Object.keys(lock.packages))
+    assert.doesNotMatch(name, /(?:kokoro|onnxruntime|@huggingface\/transformers|@scotteza\/opencode-spoken-replies)/)
+  const fixture = fileURLToPath(new URL("./options.json", import.meta.url))
+  assert.throws(() => build("unused", fixture), /archive integrity mismatch/)
 })
 
 test("speech slash commands enable/disable the right location and keep upstream stop behavior", async () => {

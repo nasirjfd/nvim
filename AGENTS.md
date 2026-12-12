@@ -31,9 +31,10 @@ The user works on this config from more than one machine; every machine must end
 
 OpenCode speech and clickable file links are also managed here. On each machine,
 run `zsh opencode/sync.sh` whenever `machine/check.sh` reports the TTS or
-file-link integration missing/outdated. It installs the pinned Spoken Replies
-CoreAudio patch, its slash commands, removes the incompatible V1 TTS registration,
-and installs the Neovim click adapter. It preserves agents, models, credentials
+file-link integration missing/outdated. It switches Spoken Replies to macOS
+`say`, replaces the old package and its private Kokoro cache, installs the slash
+commands, removes the incompatible V1 TTS registration, and installs the Neovim
+click adapter. It preserves agents, models, credentials
 and unrelated settings. See `opencode/README.md` for prerequisites, `/reload`,
 the `nvim` pane label, and first-use local-session confirmation. Do not copy
 another machine's binary, package-cache symlinks, voice/model caches or credentials.
