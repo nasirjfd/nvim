@@ -30,12 +30,42 @@ export const edits = [
   ['new URL("./voice-helper-process.js", import.meta.url)', 'new URL("./say-helper.mjs", import.meta.url)'],
   ['const { command, args } = resolveHelperServiceLaunch(this.config, helper);',
     'const command = resolveDefaultRuntime(process.execPath, process.env);\n    const args = [helper];'],
+  ['pause: "f6",', 'pause: "f8",'],
+  ['toggle: "f8"', 'toggle: "f6"'],
+  ['    { value: "pause", id: "tts.play-pause", title: "Stop current speech" },',
+    '    { value: "pause", id: "tts.play-pause", title: "Pause or resume current speech" },\n    { value: "stop", id: "tts.stop", title: "Stop current speech" },'],
+  ['      pause: async () => {\n        await commands.stopPlayback(() => streaming.stopCurrentMessages());\n      },',
+    `      pause: () => {
+        const paused = playback.togglePlaybackPause();
+        if (paused !== undefined) api.ui.toast.show({ variant: "info", message: paused ? "Speech paused" : "Speech resumed" });
+      },
+      stop: async () => {
+        await commands.stopPlayback(() => streaming.stopCurrentMessages());
+      },`],
+  ['        id: "tts.play-pause",\n        title: "Stop current speech",',
+    '        id: "tts.play-pause",\n        title: "Pause or resume current speech",'],
+  ['        run: voiceActions.pause\n      }, {',
+    '        run: voiceActions.pause\n      }, {\n        id: "tts.stop",\n        title: "Stop current speech",\n        group: "Voice",\n        palette: true,\n        run: voiceActions.stop\n      }, {'],
+  ['bindings: ["tts.history", "tts.play-pause", "tts.latest",',
+    'bindings: ["tts.history", "tts.play-pause", "tts.stop", "tts.latest",'],
+  ['  async stopPlayback(stopCurrentMessages) {\n    if (!this.playback.isBusy())',
+    '  async stopPlayback(stopCurrentMessages) {\n    if (!this.playback.isBusy() && !this.playback.playbackPaused)'],
   ["class PlayerService {", "class LegacyPlayerService {"],
   ["var READY_AUDIO_BUFFER = 1;", "var READY_AUDIO_BUFFER = 3;"],
   ["  enqueuePreparedChunk(text, pauseMs, source, trace) {",
     "  enqueuePreparedChunk(text, pauseMs, source, trace) {\n    this.player.warmup();"],
   ["  pause() {\n    const requeued = this.collectBufferedSourceItems();",
-    "  pause() {\n    this.player.reset();\n    const requeued = this.collectBufferedSourceItems();"],
+    `  get playbackPaused() {
+    return this.player.paused;
+  }
+  togglePlaybackPause() {
+    if (!this.state.snapshot().enabled || (!this.isBusy() && !this.playbackPaused)) return;
+    this.player.setPaused(!this.playbackPaused);
+    return this.playbackPaused;
+  }
+  pause() {
+    this.player.reset();
+    const requeued = this.collectBufferedSourceItems();`],
   ["  async reset(requeueCurrent) {\n    const requeued",
     "  async reset(requeueCurrent) {\n    this.player.reset();\n    const requeued"],
   ["    this.disposed = true;\n    await this.reset(false);",

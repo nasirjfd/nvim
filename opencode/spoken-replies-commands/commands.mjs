@@ -32,7 +32,7 @@ export function registerCommands(api, voice) {
         group: "Voice",
         palette: true,
         slash: { name: "tts-stop" },
-        run: () => api.keymap.dispatch("tts.play-pause"),
+        run: () => api.keymap.dispatch("tts.stop"),
       },
     ],
   }))

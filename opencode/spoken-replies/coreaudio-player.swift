@@ -9,6 +9,7 @@ engine.attach(player)
 engine.connect(player, to: engine.mainMixerNode, format: format)
 let state = DispatchQueue(label: "opencode.speech")
 var queued = 0
+var paused = false
 var startPending = false
 var files: [Int: Any] = [:]
 let outputLock = NSLock()
@@ -27,9 +28,19 @@ do {
     emit(["type": "ready"])
     while let line = readLine() {
         guard let data = line.data(using: .utf8),
-              let request = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let id = request["id"] as? Int else { continue }
+              let request = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
         state.sync {
+            if request["type"] as? String == "transport", let next = request["paused"] as? Bool {
+                paused = next
+                if paused {
+                    player.pause()
+                } else if queued > 0 && !player.isPlaying {
+                    player.play()
+                }
+                emit(["type": "transport", "paused": paused])
+                return
+            }
+            guard let id = request["id"] as? Int else { return }
             do {
                 let finished: AVAudioNodeCompletionHandler = {
                     state.async {
@@ -60,13 +71,13 @@ do {
                     throw NSError(domain: "Speech", code: 2, userInfo: [NSLocalizedDescriptionKey: "Expected an audio file or a positive pause duration"])
                 }
                 emit(["type": "queued", "id": id, "buffered": queued])
-                if !player.isPlaying && !startPending {
+                if !paused && !player.isPlaying && !startPending {
                     // A short, bounded pre-roll lets generation get ahead.
                     // This does not wait for a larger amount of reply text.
                     startPending = true
                     state.asyncAfter(deadline: .now() + 0.2) {
                         startPending = false
-                        if queued > 0 { player.play() }
+                        if !paused && queued > 0 && !player.isPlaying { player.play() }
                     }
                 }
             } catch {

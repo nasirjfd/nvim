@@ -28,9 +28,11 @@ first-use model download. **Choose voice** lists the Mac's voices and can
 preview them; old Kokoro voice selections fall back to the system voice.
 Voice, speed and enabled-state UI choices remain per-machine. Speed `1×`
 uses 175 words per minute; Ctrl+F6 slows it down and Ctrl+F7 speeds it up.
-F5 replays from history, F6 stops, F7 replays the latest reply, and F8 toggles
-speech. Ctrl+F9 opens the voice menu. `/tts-on`, `/tts-off`, and `/tts-stop`
-remain available. Old Kokoro-specific model, cache and helper launch options
+F5 replays from history, F6 toggles speech on or off, and F7 replays the latest
+reply. F8 pauses or resumes from the same point without clearing queued audio.
+Ctrl+F9 opens the voice menu. `/tts-on` and `/tts-off` still enable or disable
+speech; `/tts-stop` clears playback without disabling it. Old Kokoro-specific
+model, cache and helper launch options
 do not control the macOS backend.
 
 `machine/check.sh` verifies the installed sources, patch, dependency lock,

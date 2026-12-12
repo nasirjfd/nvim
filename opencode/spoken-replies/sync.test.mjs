@@ -100,7 +100,7 @@ test("speech installs only runtime UI dependencies and rejects unpinned upstream
   assert.throws(() => build("unused", fixture), /archive integrity mismatch/)
 })
 
-test("speech slash commands enable/disable the right location and keep upstream stop behavior", async () => {
+test("speech slash commands enable/disable the right location and stop rather than pause", async () => {
   let layer
   const changes = [], dispatched = []
   registerCommands({
@@ -118,7 +118,7 @@ test("speech slash commands enable/disable the right location and keep upstream 
     [{ enabled: true }, { location: "/project" }],
     [{ enabled: false }, { location: "/project" }],
   ])
-  assert.deepEqual(dispatched, ["tts.play-pause"])
+  assert.deepEqual(dispatched, ["tts.stop"])
 })
 
 test("continuous playback reuses one process and releases queued work on disposal", async (t) => {
@@ -157,4 +157,49 @@ test("continuous playback reuses one process and releases queued work on disposa
   assert.equal(killed, 1)
   assert.equal(player.entries.size, 0)
   assert.equal(player.child, undefined)
+})
+
+test("pause and resume preserve the current audio and queue, while stop clears them", async (t) => {
+  const requests = []
+  const child = new EventEmitter()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.stdin = new Writable({
+    write(data, _encoding, callback) { requests.push(JSON.parse(data)); callback() },
+  })
+  let killed = 0
+  child.kill = () => { killed++ }
+  const player = new ContinuousPlayer({}, { info() {}, warn() {} }, {}, () => {}, {
+    spawnProcess: () => {
+      queueMicrotask(() => child.stdout.write('{"type":"ready"}\n'))
+      return child
+    },
+  })
+  t.after(() => {
+    player.dispose()
+    child.stdout.destroy()
+    child.stderr.destroy()
+    child.stdin.destroy()
+  })
+  player.setPaused(true) // Even when speech has not reached CoreAudio yet.
+  await player.prepareFile("/current.wav")
+  await player.prepareFile("/next.wav")
+  const current = player.entries.get("/current.wav")
+  const done = player.waitFor("/current.wav", {})
+  player.setPaused(false)
+  assert.deepEqual(requests, [
+    { type: "transport", paused: true },
+    { id: current.id, file: "/current.wav" },
+    { id: current.id + 1, file: "/next.wav" },
+    { type: "transport", paused: false },
+  ])
+  assert.equal(player.entries.get("/current.wav"), current)
+  assert.equal(player.entries.size, 2)
+  assert.equal(killed, 0)
+  player.setPaused(true)
+  player.reset()
+  await done
+  assert.equal(player.paused, false)
+  assert.equal(player.entries.size, 0)
+  assert.equal(killed, 1)
 })

@@ -10,6 +10,7 @@ export class ContinuousPlayer {
     this.onBackend = onBackend
     this.entries = new Map()
     this.serial = 0
+    this.paused = false
     this.spawnProcess = spawnProcess
   }
 
@@ -29,6 +30,7 @@ export class ContinuousPlayer {
     this.ready.catch(() => {})
     const lines = createInterface({ input: child.stdout })
     child.stdin.on("error", () => {})
+    if (this.paused) child.stdin.write('{"type":"transport","paused":true}\n')
     let stderr = ""
     child.stderr.on("data", (data) => { stderr = `${stderr}${data}`.slice(-2000) })
     const failed = (error) => {
@@ -47,7 +49,7 @@ export class ContinuousPlayer {
       if (message.type === "ready") {
         this.onBackend("coreaudio-continuous")
         this.readyResolve()
-        if (this.entries.size === 0) this.idle = setTimeout(() => this.reset(), 30000)
+        if (this.entries.size === 0) this.idle = setTimeout(() => this.reset(true), 30000)
       }
       const entry = [...this.entries.values()].find((item) => item.id === message.id)
       if (message.type === "done" && entry) {
@@ -108,12 +110,19 @@ export class ContinuousPlayer {
     if (this.entries.get(key) === entry) this.entries.delete(key)
     if (this.entries.size === 0) {
       // Keep the device warm during the reply; release it while truly idle.
-      this.idle = setTimeout(() => this.reset(), 30000)
+      this.idle = setTimeout(() => this.reset(true), 30000)
     }
   }
 
-  reset() {
+  setPaused(paused) {
+    if (this.paused === paused) return
+    this.paused = paused
+    this.child?.stdin.write(JSON.stringify({ type: "transport", paused }) + "\n")
+  }
+
+  reset(preservePause = false) {
     clearTimeout(this.idle)
+    if (!preservePause) this.paused = false
     const child = this.child
     this.child = undefined
     this.readyReject?.(new Error("Playback cancelled"))
