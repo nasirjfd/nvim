@@ -98,9 +98,9 @@ fi
 nvim_refs=${XDG_CONFIG_HOME:-$HOME/.config}/opencode/plugins/nvim-references
 if same "$REPO/opencode/nvim-references/tui.ts" "$nvim_refs/tui.ts" &&
    same "$REPO/opencode/nvim-references/references.mjs" "$nvim_refs/references.mjs"; then
-  ok "OpenCode Neovim reference picker installed"
+  ok "OpenCode Neovim file-link clicks installed"
 else
-  fix "OpenCode Neovim reference picker: zsh $REPO/opencode/install-nvim.sh (then /reload)"
+  fix "OpenCode Neovim file-link clicks: zsh $REPO/opencode/install-nvim.sh (then /reload)"
 fi
 
 print "== plugins (installed = lazy-lock.json)"

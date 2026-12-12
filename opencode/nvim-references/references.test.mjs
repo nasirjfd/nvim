@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { createServer } from "node:net"
 import { registerHooks } from "node:module"
-import { references, parseReference, findPane, registryPath, resolveReference, sendToNeovim, targetPane, focusPane } from "./references.mjs"
+import { references, parseReference, findPane, registryPath, resolveReference, sendToNeovim, targetPane, focusPane, installFileClicks } from "./references.mjs"
 
 test("extracts full Markdown targets, code and plain file:line references", () => {
   assert.deepEqual(references([
@@ -24,6 +24,8 @@ test("extracts full Markdown targets, code and plain file:line references", () =
   assert.equal(parseReference("foo.php:0"), undefined)
   assert.equal(parseReference("foo.php:9007199254740992"), undefined)
   assert.equal(parseReference("bad%00.php"), undefined)
+  assert.equal(parseReference("mailto:person@example.com"), undefined)
+  assert.equal(parseReference("javascript:alert.php"), undefined)
   assert.deepEqual(parseReference("file:///a%20b.php#L3"), { path: "/a b.php", line: 3, column: 1 })
   assert.deepEqual(references("See File.php:12."), [{ path: "File.php", line: 12, column: 1 }])
 })
@@ -108,23 +110,72 @@ registerHooks({
   },
 })
 const plugin = (await import("./tui.ts")).default
-test("registers shortcut and slash command; reports missing nvim pane clearly", async () => {
-  let layer, toast
+function mockRenderer(href = "File.php:2") {
+  return {
+    href, native: 0, selection: { isStart: true, behavior: "cell" },
+    getLinkAt() { return this.href },
+    getSelection() { return this.selection },
+    sendMouseEvent() { this.native++ },
+  }
+}
+function click(renderer, overrides = {}) {
+  return renderer.sendMouseEvent({}, {
+    type: "up", button: 0, isDragging: true, modifiers: {}, x: 10, y: 3,
+    ...overrides,
+  })
+}
+test("intercepts only actual plain file clicks; leaves web links and gestures native; cleans up", async () => {
+  const renderer = mockRenderer()
+  const original = renderer.sendMouseEvent
+  const opened = []
+  const errors = []
+  const dispose = installFileClicks(renderer, (ref) => opened.push(ref), (error) => errors.push(error))
+  await click(renderer)
+  assert.deepEqual(opened, [{ path: "File.php", line: 2, column: 1 }])
+  assert.equal(renderer.native, 0, "file must not reach the browser handler")
+  for (const href of ["http://example.com/a.php", "https://example.com/a.php", "#section", "mailto:a@example.com"]) {
+    renderer.href = href
+    await click(renderer)
+  }
+  assert.equal(renderer.native, 4)
+  renderer.href = "file:///project/File.php#L42"
+  for (const event of [
+    { type: "move" }, { type: "down" }, { type: "drag" },
+    { isDragging: false }, { button: 2 },
+    ...["ctrl", "alt", "shift", "meta"].map((key) => ({ modifiers: { [key]: true } })),
+  ]) await click(renderer, event)
+  renderer.selection = { isStart: false, behavior: "cell" }
+  await click(renderer)
+  renderer.selection = { isStart: true, behavior: "word" }
+  await click(renderer)
+  assert.equal(opened.length, 1, "drag, hover and modified clicks must not open files")
+  renderer.selection = { isStart: true, behavior: "cell" }
+  await click(renderer)
+  assert.equal(opened[1].line, 42)
+  assert.deepEqual(errors, [])
+  dispose()
+  assert.equal(renderer.sendMouseEvent, original)
+  await click(renderer)
+  assert.equal(opened.length, 2, "reload cleanup must restore the original dispatch")
+  assert.throws(() => installFileClicks({}, () => {}, () => {}), /does not support/)
+})
+
+test("file click reports errors without registering any shortcuts", async () => {
+  let toast
+  const renderer = mockRenderer()
   plugin.setup({
-    keymap: { layer: (fn) => { layer = fn() } },
+    renderer,
+    keymap: { layer: () => { throw new Error("Must not register shortcuts") } },
     ui: {
       router: { current: () => ({ type: "session", sessionID: "test" }) },
       toast: { show: (value) => { toast = value } },
     },
   })
-  const command = layer.commands[0]
-  assert.equal(command.bind, "<leader>o")
-  assert.equal(command.slash.name, "nvim")
   // No actual terminal operations: removing the inherited environment fails safely.
   const old = process.env.HERDR_PANE_ID
   delete process.env.HERDR_PANE_ID
   try {
-    await command.run()
+    await click(renderer)
     assert.equal(toast.variant, "error")
     assert.match(toast.message, /inside herdr/)
   } finally {
@@ -132,7 +183,7 @@ test("registers shortcut and slash command; reports missing nvim pane clearly", 
   }
 })
 
-test("real command selects newest response, resolves file, sends RPC and focuses only same-tab nvim", async () => {
+test("clicked file resolves directly, sends RPC and focuses only same-tab nvim", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "ref-command-"))
   const envKeys = ["PATH", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"]
   const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
@@ -140,7 +191,8 @@ test("real command selects newest response, resolves file, sends RPC and focuses
   const pane = { pane_id: "nv", label: "nvim", tab_id: "same" }
   const panes = [{ pane_id: "oc", tab_id: "same" }, pane, { ...pane, pane_id: "wrong", tab_id: "other" }]
   const registry = registryPath(socket, "nv")
-  let focused, layer, toast, picks = 0, allowLocal = false, confirmations = 0
+  let focused, toast, picks = 0, allowLocal = false, confirmations = 0
+  const renderer = mockRenderer()
   const server = createServer((client) => client.on("data", (data) => {
     focused = JSON.parse(data.toString()).params.pane_id
     client.end('{"result":{}}\n')
@@ -156,16 +208,10 @@ test("real command selects newest response, resolves file, sends RPC and focuses
     await mkdir(path.dirname(registry), { recursive: true, mode: 0o700 })
     await writeFile(registry, JSON.stringify({ pane: "nv", herdr: socket, server: "/test-nvim" }), { mode: 0o600 })
     const session = { location: { directory: dir } }
-    const messages = [
-      { type: "assistant", time: { created: 200 }, content: [{ type: "text", text: "`File.php:2`" }] },
-      { type: "user", time: { created: 300 }, content: [{ type: "text", text: "`ignored.php`" }] },
-      { type: "assistant", time: { created: 100 }, content: [{ type: "text", text: "`old.php`" }] },
-    ]
     plugin.setup({
-      keymap: { layer: (fn) => { layer = fn() } },
+      renderer,
       data: { session: {
         get: () => session,
-        message: { sync: async () => {}, list: () => messages },
       } },
       ui: {
         router: { current: () => ({ type: "session", sessionID: "test" }) },
@@ -176,29 +222,29 @@ test("real command selects newest response, resolves file, sends RPC and focuses
         toast: { show: (value) => { toast = value } },
       },
     })
-    await layer.commands[0].run()
+    await click(renderer)
     assert.equal(focused, undefined)
     await assert.rejects(readFile(path.join(dir, "rpc.json")))
     allowLocal = true
-    await layer.commands[0].run()
+    await click(renderer)
     assert.equal(toast, undefined)
-    assert.equal(picks, 2)
+    assert.equal(picks, 0, "an unambiguous file click must not show a picker")
     assert.equal(confirmations, 2)
     assert.equal(focused, "nv")
     const argv = JSON.parse(await readFile(path.join(dir, "rpc.json"), "utf8"))
     assert.match(argv[3], /File\.php.*"line":2/)
-    await layer.commands[0].run()
+    await click(renderer)
     assert.equal(confirmations, 2, "local opt-in is remembered for this session only")
     session.location.workspaceID = "remote"
     focused = undefined
-    await layer.commands[0].run()
+    await click(renderer)
     assert.match(toast.message, /Remote workspace/)
     assert.equal(focused, undefined)
     // No same-tab label: show the promised actionable error before opening any picker.
     panes[1].label = "editor"
     await writeFile(path.join(dir, "herdr"), `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify({ result: { panes } }))})`, { mode: 0o700 })
     const before = picks
-    await layer.commands[0].run()
+    await click(renderer)
     assert.match(toast.message, /Neovim pane not found.*Label your Neovim pane "nvim" in this herdr tab/)
     assert.equal(picks, before)
   } finally {

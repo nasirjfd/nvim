@@ -25,6 +25,7 @@ export function parseReference(input) {
     column = Number(location[3] ?? 1)
     text = text.slice(0, location.index)
   }
+  if (/^[a-z][a-z\d+.-]*:/i.test(text) && !text.startsWith("file://")) return
   if (!Number.isSafeInteger(line) || !Number.isSafeInteger(column) || line < 1 || column < 1) return
   try {
     text = text.startsWith("file://") ? fileURLToPath(text) : decodeURIComponent(text)
@@ -56,6 +57,45 @@ export function findPane(panes, callerID) {
   if (!matches.length) throw new Error(`Neovim pane not found. ${missingPane}`)
   if (matches.length > 1) throw new Error('More than one pane is labeled "nvim" in this tab. Keep that label on just one pane.')
   return matches[0]
+}
+
+// OpenCode 2.5.1 has no link-opening hook. Intercept file links at the
+// renderer's dispatch boundary, before its browser-only handler sees them.
+// Never reinterpret a hover, selection drag, right click or modified click.
+export function installFileClicks(renderer, open, onError) {
+  if (typeof renderer.sendMouseEvent !== "function" ||
+      typeof renderer.getLinkAt !== "function" ||
+      typeof renderer.getSelection !== "function") {
+    throw new Error("This OpenCode renderer does not support Neovim file clicks. HTTP links are unchanged.")
+  }
+  const original = renderer.sendMouseEvent
+  let active = true
+  let pending = Promise.resolve()
+  function dispatch(target, event) {
+    const modifiers = event.modifiers ?? {}
+    if (active && event.type === "up" && event.button === 0 && event.isDragging &&
+        !modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.meta) {
+      const selection = renderer.getSelection()
+      if (selection?.isStart === true && selection.behavior === "cell") {
+        const href = renderer.getLinkAt(event.x, event.y)
+        // HTTP(S), fragments and other non-file schemes retain native behavior.
+        const ref = typeof href === "string" ? parseReference(href) : undefined
+        if (ref) {
+          event.preventDefault?.()
+          event.stopPropagation?.()
+          // Keep native selection cleanup synchronous; serialize only the opens.
+          pending = pending.then(() => active ? open(ref) : undefined).catch(onError)
+          return pending
+        }
+      }
+    }
+    return original.call(this, target, event)
+  }
+  renderer.sendMouseEvent = dispatch
+  return () => {
+    active = false
+    if (renderer.sendMouseEvent === dispatch) renderer.sendMouseEvent = original
+  }
 }
 
 export function registryPath(socket, pane, tmp = os.tmpdir(), uid = process.getuid()) {

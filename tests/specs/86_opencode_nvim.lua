@@ -81,7 +81,7 @@ lib.test(
   end
 )
 
-lib.test("OpenCode Neovim JavaScript parser, routing and socket tests pass", function()
+lib.test("OpenCode Neovim mouse clicks preserve web links and route files through RPC", function()
   local node = vim.fn.exepath("node")
   if node == "" then
     local installed = vim.fn.glob(vim.fn.expand("~/.nvm/versions/node/*/bin/node"), false, true)
