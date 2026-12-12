@@ -12,7 +12,7 @@ Personal Neovim (0.11+) configuration, not an application — there is no build 
 
 ## Machines stay in sync (rule)
 
-The user works from several machines; the repo is the only channel between them. At the start of every session: `git pull --ff-only`, then `machine/check.sh` (report-only) and fix every `FIX:` line until it prints `in sync`. Anything set up outside the repo (tools, casks, `~/.config` files, `defaults write`, project `.nvim.lua`, databases, minimum app versions) goes into the repo and gets a check in `machine/check.sh` in the same turn, then commit and push. Details: `AGENTS.md`, "Machines stay in sync".
+The user works from several machines; the repo is the only channel between them. At the start of every session: `git pull --ff-only`, then `machine/check.sh` (report-only) and fix every `FIX:` line until it prints `in sync`. If only unstaged `lazy-lock.json` changes block the pull, follow the three-way comparison in `AGENTS.md` and retry without asking when upstream already contains all local changes. Anything set up outside the repo (tools, casks, `~/.config` files, `defaults write`, project `.nvim.lua`, databases, minimum app versions) goes into the repo and gets a check in `machine/check.sh` in the same turn, then commit and push. Details: `AGENTS.md`, "Machines stay in sync".
 
 ## Commands
 
