@@ -78,6 +78,8 @@ lib.test(
     h.write(dir .. "/a.txt", { "changed" })
     h.git(dir, "commit", "-qam", "feature work")
     h.git(dir, "checkout", "-q", "master")
+    h.git(dir, "update-ref", "refs/remotes/origin/master", "master")
+    h.git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
     local screen = h.nvim(dir)
     screen:exec([[
     vim.env.HERDR_PANE_ID = 'test-pane'
@@ -143,7 +145,7 @@ lib.test(
       return screen:exec("return #_G.handoffs == 3")
     end, "Cmd+L in the review diff sent nothing")
     lib.eq({
-      ('Review merging branch "feature" into the head of project "%s". '):format(project),
+      ('Review merging branch "feature" into "origin/master" (project "%s"). '):format(project),
       "@a.txt (on branch feature) ",
       "@a.txt#L1 (on branch feature) ",
     }, screen:exec("return _G.handoffs"))

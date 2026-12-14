@@ -65,14 +65,56 @@ function M.graph_reference()
   return branch_reference(project_name(graph), branch)
 end
 
---- The prompt asking the agent to review merging the selected graph row's branch.
-function M.graph_review_prompt()
-  local graph, branch = graph_branch()
-  if not graph or not branch then
+-- The branch the Git graph's gr reviews against: origin/HEAD (named by the branch it points
+-- to, e.g. origin/master), else master, origin/master, main, origin/main.
+local review_bases = {
+  "refs/remotes/origin/HEAD",
+  "refs/heads/master",
+  "refs/remotes/origin/master",
+  "refs/heads/main",
+  "refs/remotes/origin/main",
+}
+
+function M.project_head(root)
+  if not root then
     return nil
   end
-  return ("Review merging branch %q into the head of project %q."):format(
+  local result = vim
+    .system(
+      vim.list_extend(
+        { "git", "-C", root, "for-each-ref", "--format=%(refname) %(objecttype) %(symref)" },
+        vim.deepcopy(review_bases)
+      ),
+      { text = true }
+    )
+    :wait()
+  if result.code ~= 0 then
+    return nil
+  end
+  local refs = {}
+  for ref, kind, target in result.stdout:gmatch("(%S+) (%S+) ?([^\n]*)") do
+    if kind == "commit" and (ref ~= review_bases[1] or target ~= "") then
+      refs[ref] = target ~= "" and target or ref
+    end
+  end
+  for _, ref in ipairs(review_bases) do
+    if refs[ref] then
+      return (refs[ref]:gsub("^refs/heads/", ""):gsub("^refs/remotes/", ""))
+    end
+  end
+end
+
+--- The prompt asking the agent to review merging the selected graph row's branch into the
+--- project's head.
+function M.graph_review_prompt()
+  local graph, branch = graph_branch()
+  local head = graph and M.project_head(graph.root)
+  if not branch or not head then
+    return nil
+  end
+  return ("Review merging branch %q into %q (project %q)."):format(
     branch,
+    head,
     project_name(graph)
   )
 end
@@ -80,7 +122,10 @@ end
 function M.send_graph_review()
   local prompt = M.graph_review_prompt()
   if not prompt then
-    vim.notify("No branch on the selected commit", vim.log.levels.WARN)
+    vim.notify(
+      "No branch on the selected commit, or no origin/HEAD, master or main",
+      vim.log.levels.WARN
+    )
     return
   end
   M.send_text(prompt)

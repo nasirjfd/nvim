@@ -1016,8 +1016,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     "@a.txt (on branch feature) ",
     "@a.txt#L2 (on branch feature) ",
     "@a.txt#L1 (on branch release) ",
-    'Review merging "feature" into "main", the head of project "company/packages/project"'
-      .. " (merge request !42). ",
+    'Review merging "feature" into "main" (project "company/packages/project", merge request !42). ',
   }, screen:exec("return _G.handoffs"))
   screen:exec("_G.mr.web_url = 'https://other.invalid/somewhere/-/merge_requests/42'")
   screen:input("gr")
