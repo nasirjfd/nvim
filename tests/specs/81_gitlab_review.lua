@@ -907,6 +907,15 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       return #files == 1 and files[1].path == 'a.txt' and vim.wo.winbar:find('Approve', 1, true) ~= nil
     ]])
   end, "m did not open the server's review with the changed-files list focused")
+  screen:exec([[
+    for i, line in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+      if line:find('a.txt', 1, true) then vim.api.nvim_win_set_cursor(0, { i, 0 }) end
+    end
+  ]])
+  screen:input("<D-l>")
+  h.wait(screen, function()
+    return screen:exec("return #_G.handoffs == 1")
+  end, "Cmd+L on the review file list sent nothing")
   lib.eq("Sign in to gitlab.invalid with a token", screen:exec("return _G.choices[1]"))
   lib.ok(screen:exec("return _G.choices[2]:find('feature → release', 1, true) ~= nil"))
   lib.ok(screen:exec("return _G.choices[2]:find('2 hours ago', 1, true) ~= nil"))
@@ -974,7 +983,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   screen:exec("vim.api.nvim_win_set_cursor(0, { 2, 0 })")
   screen:input("<D-l>")
   h.wait(screen, function()
-    return screen:exec("return #_G.handoffs == 1")
+    return screen:exec("return #_G.handoffs == 2")
   end, "Cmd+L in the review did not send a reference")
   screen:exec([[
     local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
@@ -983,7 +992,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   ]])
   screen:input("<D-l>")
   h.wait(screen, function()
-    return screen:exec("return #_G.handoffs == 2")
+    return screen:exec("return #_G.handoffs == 3")
   end, "Cmd+L on the target side did not send a reference")
   screen:exec([[
     local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
@@ -991,9 +1000,10 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
   ]])
   screen:input("gl")
   h.wait(screen, function()
-    return screen:exec("return #_G.handoffs == 3")
+    return screen:exec("return #_G.handoffs == 4")
   end, "gl did not ask the agent to review the merge")
   lib.eq({
+    "@a.txt (on branch feature) ",
     "@a.txt#L2 (on branch feature) ",
     "@a.txt#L1 (on branch release) ",
     'Review merging "feature" into "main", the head of project "company/packages/project"'

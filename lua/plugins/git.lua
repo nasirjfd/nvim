@@ -360,6 +360,14 @@ return {
             silent = true,
             nowait = true,
           })
+          vim.keymap.set("n", "gl", function()
+            require("core.herdr-ref").send_graph_review()
+          end, {
+            buffer = args.buf,
+            desc = "Ask the agent pane to review merging the selected branch",
+            silent = true,
+            nowait = true,
+          })
         end,
       })
 

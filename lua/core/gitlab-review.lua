@@ -140,7 +140,7 @@ local function send_merge_review(review)
 end
 
 --- The branch whose file the buffer shows in this tab's merge request review: the source branch
---- on the changed side, the target branch on the other. nil outside a review.
+--- on the changed side and in the file list, the target branch on the other. nil outside a review.
 function M.branch_of_buffer(buf)
   local tab = api.nvim_get_current_tabpage()
   local review = reviews[tab]
@@ -149,7 +149,8 @@ function M.branch_of_buffer(buf)
     return nil
   end
   local branch
-  if buf == s.modified_bufnr then
+  local panel = lifecycle().get_panel_view(tab)
+  if buf == s.modified_bufnr or (panel and buf == panel.bufnr) then
     branch = one_line(review.mr.source_branch)
   elseif buf == s.original_bufnr then
     branch = one_line(review.mr.target_branch)

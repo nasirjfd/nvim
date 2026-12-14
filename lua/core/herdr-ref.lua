@@ -10,18 +10,38 @@ local function branch_reference(name, branch)
   return string.format("%s->branch:%s", name, branch)
 end
 
-function M.graph_reference()
+-- The Git Graph of this tab, and the branch of its selected row (the one the graph names in its
+-- branch column, else the branch the commit's line belongs to).
+local function graph_branch()
   local graphs = package.loaded["codediff.ui.graph"]
   local graph = graphs and graphs.get(vim.api.nvim_get_current_tabpage())
+  if not graph or not graph.winid or not vim.api.nvim_win_is_valid(graph.winid) then
+    return graph
+  end
+  local line = vim.api.nvim_win_get_cursor(graph.winid)[1]
+  local format = package.loaded["codediff.ui.graph.format"]
+  local branch = format and format.branch_names(graph.commits or {})[line]
+  if not branch then
+    local ok, names = pcall(function()
+      return (require("codediff.ui.graph.actions").branch_of(graph, line))
+    end)
+    if ok and names then
+      local list = vim.tbl_keys(names)
+      table.sort(list)
+      branch = #list > 0 and table.concat(list, ", ") or nil
+    end
+  end
+  return graph, branch
+end
+
+local function project_name(graph)
+  return graph.name or vim.fn.fnamemodify(graph.root, ":t")
+end
+
+function M.graph_reference()
+  local graph, branch = graph_branch()
   if not graph then
     return nil
-  end
-  -- The branch of the selected row (the one the graph names in its branch column) first.
-  local branch
-  local format = package.loaded["codediff.ui.graph.format"]
-  if format and graph.winid and vim.api.nvim_win_is_valid(graph.winid) then
-    local line = vim.api.nvim_win_get_cursor(graph.winid)[1]
-    branch = format.branch_names(graph.commits or {})[line]
   end
   local branches = graph.filters and graph.filters.branch
   if not branch and branches and #branches > 0 then
@@ -42,7 +62,93 @@ function M.graph_reference()
       branch = head.code == 0 and ("detached HEAD " .. vim.trim(head.stdout)) or branch
     end
   end
-  return branch_reference(graph.name or vim.fn.fnamemodify(graph.root, ":t"), branch)
+  return branch_reference(project_name(graph), branch)
+end
+
+--- The prompt asking the agent to review merging the selected graph row's branch.
+function M.graph_review_prompt()
+  local graph, branch = graph_branch()
+  if not graph or not branch then
+    return nil
+  end
+  return ("Review merging branch %q into the head of project %q."):format(
+    branch,
+    project_name(graph)
+  )
+end
+
+function M.send_graph_review()
+  local prompt = M.graph_review_prompt()
+  if not prompt then
+    vim.notify("No branch on the selected commit", vim.log.levels.WARN)
+    return
+  end
+  M.send_text(prompt)
+end
+
+local function git(root, args)
+  local result = vim.system(vim.list_extend({ "git", "-C", root }, args), { text = true }):wait()
+  return result.code == 0 and vim.trim(result.stdout) or nil
+end
+
+-- The branch a compared revision belongs to: one pointing at it (local first), else the nearest
+-- one it is on; the short hash when no branch has it.
+local function branch_at(root, revision)
+  if not root or type(revision) ~= "string" or not revision:match("^%x+$") then
+    return nil
+  end
+  local refs = git(root, {
+    "for-each-ref",
+    "--points-at=" .. revision,
+    "--format=%(refname)",
+    "refs/heads",
+    "refs/remotes",
+  }) or ""
+  for ref in refs:gmatch("[^\n]+") do
+    if not ref:match("/HEAD$") then
+      return (ref:gsub("^refs/heads/", ""):gsub("^refs/remotes/", ""))
+    end
+  end
+  local named = git(root, {
+    "name-rev",
+    "--name-only",
+    "--no-undefined",
+    "--exclude=*/HEAD",
+    "--refs=refs/heads/*",
+    "--refs=refs/remotes/*",
+    revision,
+  })
+  if named and named ~= "" then
+    return (named:gsub("^remotes/", ""):gsub("[~^].*$", ""))
+  end
+  return "commit " .. revision:sub(1, 7)
+end
+
+-- The branch whose version the current buffer of a review or commit diff tab shows: a merge
+-- request review names its own branches, other comparisons are looked up from their revisions.
+local function review_branch(session, panel)
+  local buf = vim.api.nvim_get_current_buf()
+  local reviews = package.loaded["core.gitlab-review"]
+  local mr_branch = reviews and reviews.branch_of_buffer(buf)
+  if mr_branch then
+    return mr_branch
+  end
+  -- The Git pane's own diffs show the checkout: no branch to name.
+  if not session or (panel and panel.data and panel.data.kind == "scm") then
+    return nil
+  end
+  local sources = panel and panel.data and panel.data.source_revisions or {}
+  local revision
+  if buf == session.original_bufnr then
+    revision = session.original_revision or sources.original
+  elseif buf == session.modified_bufnr or (panel and buf == panel.bufnr) then
+    revision = session.modified_revision or sources.modified
+  end
+  return branch_at(session.git_root, revision)
+end
+
+local function on_branch(ref, branch)
+  return branch and (ref .. " (on branch " .. branch .. ")") or ref
 end
 
 local function git_pane_reference(panel, line)
@@ -71,8 +177,20 @@ function M.reference(l1, l2)
   end
   local lifecycle = package.loaded["codediff.ui.lifecycle"]
   local panel = lifecycle and lifecycle.get_panel_view(vim.api.nvim_get_current_tabpage())
-  if panel and panel.data.kind == "scm" and panel.bufnr == vim.api.nvim_get_current_buf() then
-    return git_pane_reference(panel, vim.fn.line("."))
+  if panel and panel.bufnr == vim.api.nvim_get_current_buf() then
+    if panel.data.kind == "scm" then
+      return git_pane_reference(panel, vim.fn.line("."))
+    end
+    -- The file list of a branch review, merge request review or commit diff.
+    local node = panel.tree and panel.tree:get_node(vim.fn.line("."))
+    local data = node and node.data
+    local session = lifecycle.get_session(vim.api.nvim_get_current_tabpage())
+    local root = data and (data.git_root or (session and session.git_root))
+    if not data or data.type ~= nil or not data.path or not root then
+      return nil
+    end
+    local path = vim.fn.fnamemodify(vim.fs.joinpath(root, data.path), ":.")
+    return on_branch("@" .. path, review_branch(session, panel))
   end
   local name = vim.api.nvim_buf_get_name(0)
   if name == "" then
@@ -92,11 +210,11 @@ function M.reference(l1, l2)
   if l2 ~= l1 then
     ref = ref .. "-" .. l2
   end
-  -- A merge request review shows a branch's file, which may differ from the checkout.
-  local reviews = package.loaded["core.gitlab-review"]
-  local branch = reviews and reviews.branch_of_buffer(vim.api.nvim_get_current_buf())
-  if branch then
-    ref = ref .. " (on branch " .. branch .. ")"
+  -- A review or commit diff shows a branch's file, which may differ from the checkout.
+  if virtual_file and vim.startswith(vim.api.nvim_buf_get_name(0), "codediff://") then
+    local tab = vim.api.nvim_get_current_tabpage()
+    local session = lifecycle and lifecycle.get_session(tab)
+    return on_branch(ref, review_branch(session, lifecycle and lifecycle.get_panel_view(tab)))
   end
   return ref
 end
