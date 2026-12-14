@@ -10,6 +10,7 @@ require("core.guess-indent").setup()
 require("core.external-changes")
 require("core.sidebars")
 require("core.herdr-ref")
+require("core.review-search") -- Cmd+Shift+J: search the text of a gr/gm review's files
 require("core.snacks-input-guard")
 require("core.cmdline-file")
 require("core.rtl").setup() -- right-to-left text drawn in visual order (GNU FriBidi), display only

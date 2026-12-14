@@ -936,6 +936,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       return lines:find('Approve or revoke approval for this merge request', 1, true)
         and lines:find('Open this merge request in the browser', 1, true)
         and lines:find("review merging this branch into the project's head", 1, true)
+        and lines:find('Search the text of the changed files', 1, true)
         and lines:find('Refresh this merge request', 1, true)
         and lines:find('Comment on the current line', 1, true)
         and lines:find('Comment on a removed line', 1, true)
@@ -947,6 +948,15 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
         and not lines:find('Check out or create a branch', 1, true)
     ]])
   end, "the files pane did not show review-specific shortcuts")
+  lib.ok(
+    screen:exec([[
+    local search = require('core.review-search')
+    for _, item in ipairs(search.items(search.review())) do
+      if item.path == 'a.txt' and item.line == 'inserted' and item.pos[1] == 2 then return true end
+    end
+  ]]),
+    "Cmd+Shift+J must search the merge request's version of its files"
+  )
   screen:input("?")
   h.wait(screen, function()
     return screen:exec("return vim.bo.filetype == 'codediff-explorer'")

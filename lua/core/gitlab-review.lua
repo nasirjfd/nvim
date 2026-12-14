@@ -462,7 +462,7 @@ end
 
 local function shortcut_help(actions, comment_action)
   local rows = { ("  %-6s %s"):format("c", comment_action[2] .. " (diff)") }
-  for _, key in ipairs({ "C", "r", "gD", "gA", "gr", "gl", "gR", "<Esc>" }) do
+  for _, key in ipairs({ "C", "r", "gD", "gA", "gr", "gl", "gR", "<D-S-j>", "<Esc>" }) do
     rows[#rows + 1] = ("  %-6s %s"):format(key, actions[key][2])
   end
   local origin = api.nvim_get_current_win()
@@ -1000,6 +1000,12 @@ local function bind(review)
         send_merge_review(review)
       end,
       "Ask the agent pane to review merging this branch into the project's head",
+    },
+    ["<D-S-j>"] = {
+      function()
+        require("core.review-search").search()
+      end,
+      "Search the text of the changed files",
     },
     ["gR"] = {
       function()
