@@ -92,6 +92,12 @@ function M.reference(l1, l2)
   if l2 ~= l1 then
     ref = ref .. "-" .. l2
   end
+  -- A merge request review shows a branch's file, which may differ from the checkout.
+  local reviews = package.loaded["core.gitlab-review"]
+  local branch = reviews and reviews.branch_of_buffer(vim.api.nvim_get_current_buf())
+  if branch then
+    ref = ref .. " (on branch " .. branch .. ")"
+  end
   return ref
 end
 

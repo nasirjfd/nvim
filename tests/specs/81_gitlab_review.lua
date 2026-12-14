@@ -762,7 +762,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     _G.sent, _G.choices, _G.deletes, _G.confirms, _G.edits = {}, {}, {}, {}, {}
     _G.progress, _G.hidden = {}, {}
     Snacks.notifier.notify = function(msg, _, opts)
-      if opts.timeout == false then
+      if opts and opts.timeout == false then
         table.insert(_G.progress, msg)
         return #_G.progress
       end
@@ -873,6 +873,17 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       return 1
     end
     vim.ui.open = function(url) _G.browser_url = url; return {} end
+    vim.env.HERDR_PANE_ID = 'test-pane'
+    _G.handoffs = {}
+    local system = vim.system
+    vim.system = function(cmd, opts, callback)
+      if cmd[1]:match('/send%-ref%.sh$') then
+        table.insert(_G.handoffs, cmd[2])
+        callback({ code = 0, stdout = '', stderr = '' })
+        return {}
+      end
+      return system(cmd, opts, callback)
+    end
     vim.cmd('CodeDiff scm')
   ]],
     { base, head }
@@ -915,6 +926,7 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
       return lines:find('Approve or revoke approval for this merge request', 1, true)
         and lines:find('Open this merge request in the browser', 1, true)
+        and lines:find("review merging this branch into the project's head", 1, true)
         and lines:find('Refresh this merge request', 1, true)
         and lines:find('Comment on the current line', 1, true)
         and lines:find('Comment on a removed line', 1, true)
@@ -959,6 +971,34 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
       return s and vim.api.nvim_get_current_win() == s.modified_win and not s.refresh.loading
     ]])
   end, "Enter did not open the changed file")
+  screen:exec("vim.api.nvim_win_set_cursor(0, { 2, 0 })")
+  screen:input("<D-l>")
+  h.wait(screen, function()
+    return screen:exec("return #_G.handoffs == 1")
+  end, "Cmd+L in the review did not send a reference")
+  screen:exec([[
+    local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
+    vim.api.nvim_set_current_win(s.original_win)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  ]])
+  screen:input("<D-l>")
+  h.wait(screen, function()
+    return screen:exec("return #_G.handoffs == 2")
+  end, "Cmd+L on the target side did not send a reference")
+  screen:exec([[
+    local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
+    vim.api.nvim_set_current_win(s.modified_win)
+  ]])
+  screen:input("gl")
+  h.wait(screen, function()
+    return screen:exec("return #_G.handoffs == 3")
+  end, "gl did not ask the agent to review the merge")
+  lib.eq({
+    "@a.txt#L2 (on branch feature) ",
+    "@a.txt#L1 (on branch release) ",
+    'Review merging "feature" into "main", the head of project "company/packages/project"'
+      .. " (merge request !42). ",
+  }, screen:exec("return _G.handoffs"))
   screen:exec("_G.mr.web_url = 'https://other.invalid/somewhere/-/merge_requests/42'")
   screen:input("gr")
   h.wait(screen, function()

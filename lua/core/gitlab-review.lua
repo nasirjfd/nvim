@@ -81,6 +81,82 @@ local function open_in_browser(review)
   end
 end
 
+-- The branch the Git graph's gr reviews against: origin/HEAD, else master, else main.
+local review_bases = {
+  "refs/remotes/origin/HEAD",
+  "refs/heads/master",
+  "refs/remotes/origin/master",
+  "refs/heads/main",
+  "refs/remotes/origin/main",
+}
+
+local function project_head(root)
+  if not root then
+    return nil
+  end
+  local result = vim
+    .system(
+      vim.list_extend(
+        { "git", "-C", root, "for-each-ref", "--format=%(refname) %(objecttype) %(symref)" },
+        vim.deepcopy(review_bases)
+      ),
+      { text = true }
+    )
+    :wait()
+  if result.code ~= 0 then
+    return nil
+  end
+  local refs = {}
+  for ref, kind, target in result.stdout:gmatch("(%S+) (%S+) ?([^\n]*)") do
+    if kind == "commit" and (ref ~= review_bases[1] or target ~= "") then
+      refs[ref] = target ~= "" and target or ref
+    end
+  end
+  for _, ref in ipairs(review_bases) do
+    if refs[ref] then
+      return (refs[ref]:gsub("^refs/heads/", ""):gsub("^refs/remotes/", ""))
+    end
+  end
+end
+
+local function send_merge_review(review)
+  local mr, ctx = review.mr, review.ctx
+  local source = one_line(mr.source_branch)
+  local head = project_head(ctx.root)
+  if source == "" or not head then
+    return notify(
+      "Cannot find this merge request's branch or the project's head",
+      vim.log.levels.WARN
+    )
+  end
+  require("core.herdr-ref").send_text(
+    ("Review merging %q into %q, the head of project %q (merge request !%d)."):format(
+      source,
+      head,
+      one_line(ctx.project),
+      mr.iid
+    )
+  )
+end
+
+--- The branch whose file the buffer shows in this tab's merge request review: the source branch
+--- on the changed side, the target branch on the other. nil outside a review.
+function M.branch_of_buffer(buf)
+  local tab = api.nvim_get_current_tabpage()
+  local review = reviews[tab]
+  local s = review and lifecycle().get_session(tab)
+  if not s then
+    return nil
+  end
+  local branch
+  if buf == s.modified_bufnr then
+    branch = one_line(review.mr.source_branch)
+  elseif buf == s.original_bufnr then
+    branch = one_line(review.mr.target_branch)
+  end
+  return branch ~= "" and branch or nil
+end
+
 local function latest(review, done, canceled)
   client.api(review.ctx, review.endpoint, nil, function(err, mr)
     if err then
@@ -385,7 +461,7 @@ end
 
 local function shortcut_help(actions, comment_action)
   local rows = { ("  %-6s %s"):format("c", comment_action[2] .. " (diff)") }
-  for _, key in ipairs({ "C", "r", "gD", "gA", "gr", "gR", "<Esc>" }) do
+  for _, key in ipairs({ "C", "r", "gD", "gA", "gr", "gl", "gR", "<Esc>" }) do
     rows[#rows + 1] = ("  %-6s %s"):format(key, actions[key][2])
   end
   local origin = api.nvim_get_current_win()
@@ -917,6 +993,12 @@ local function bind(review)
         open_in_browser(review)
       end,
       "Open this merge request in the browser",
+    },
+    ["gl"] = {
+      function()
+        send_merge_review(review)
+      end,
+      "Ask the agent pane to review merging this branch into the project's head",
     },
     ["gR"] = {
       function()
