@@ -344,6 +344,16 @@ local function hint(text)
   local ok, navigation = pcall(require, "codediff.ui.view.navigation")
   if ok and navigation.show_hint then
     navigation.show_hint(text)
+    -- the plugin puts its hint at the bottom middle: move this one to the top middle
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      local cfg = vim.api.nvim_win_get_config(win)
+      if cfg.relative == "editor" and cfg.focusable == false and cfg.zindex == 250 then
+        local line = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, 1, false)[1]
+        if line and line:find(text, 1, true) then
+          vim.api.nvim_win_set_config(win, { relative = "editor", row = 1, col = cfg.col })
+        end
+      end
+    end
   else
     vim.notify(text)
   end

@@ -10,7 +10,13 @@ local function hint_visible(screen)
       local cfg = vim.api.nvim_win_get_config(win)
       if cfg.relative == 'editor' and cfg.focusable == false then
         local text = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false), '\n')
-        if text:find(..., 1, true) then return true end
+        if text:find(..., 1, true) then
+          -- top middle of the screen, not the bottom
+          local pos = vim.api.nvim_win_get_position(win)
+          local width = vim.api.nvim_win_get_width(win)
+          local middle = math.abs(pos[2] + width / 2 - vim.o.columns / 2) <= 2
+          return pos[1] <= 1 and middle
+        end
       end
     end
     return false
