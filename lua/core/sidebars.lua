@@ -328,7 +328,66 @@ vim.api.nvim_create_autocmd("BufWinEnter", {
   end,
 })
 
--- Esc never hides the regular CodeDiff sidebar, but a commit diff keeps its back-to-graph key.
+-- Esc twice in the regular CodeDiff sidebar goes back to the tab it was opened from (the Git tab
+-- stays, like after cmd+shift+g); the first Esc only shows a hint saying to press again. Any other
+-- key in between starts over. A commit diff keeps its own back-to-graph key.
+local ESC_WINDOW_MS = 2000
+local esc_ns = vim.api.nvim_create_namespace("user_git_pane_esc")
+local esc_armed
+
+local function disarm_esc()
+  esc_armed = nil
+  vim.on_key(nil, esc_ns)
+end
+
+local function hint(text)
+  local ok, navigation = pcall(require, "codediff.ui.view.navigation")
+  if ok and navigation.show_hint then
+    navigation.show_hint(text)
+  else
+    vim.notify(text)
+  end
+end
+
+local function leave_git_pane()
+  local tab = vim.api.nvim_get_current_tabpage()
+  if #vim.api.nvim_list_tabpages() < 2 then
+    hint("Nothing to go back to - q closes the Git pane")
+    return
+  end
+  local previous = vim.fn.tabpagenr("#")
+  if previous > 0 and previous ~= vim.fn.tabpagenr() then
+    vim.cmd("tabnext " .. previous)
+  else
+    vim.cmd("tabprevious")
+  end
+  if vim.api.nvim_get_current_tabpage() == tab then
+    hint("Nothing to go back to - q closes the Git pane")
+  end
+end
+
+local function git_pane_esc()
+  local buf = vim.api.nvim_get_current_buf()
+  local now = vim.uv.now()
+  if esc_armed and esc_armed.buf == buf and now - esc_armed.at < ESC_WINDOW_MS then
+    disarm_esc()
+    leave_git_pane()
+    return
+  end
+  disarm_esc()
+  esc_armed = { buf = buf, at = now }
+  local esc = vim.keycode("<Esc>")
+  -- the Esc being handled now also passes through here: only a different key disarms
+  vim.on_key(function(key, typed)
+    typed = typed ~= nil and typed ~= "" and typed or key
+    if typed ~= "" and typed ~= esc then
+      esc_armed = nil -- at once: the next Esc may already be queued behind this key
+      vim.schedule(disarm_esc)
+    end
+  end, esc_ns)
+  hint("Press Esc again to leave the Git pane")
+end
+
 vim.api.nvim_create_autocmd("BufWinEnter", {
   group = group,
   callback = function(args)
@@ -347,8 +406,8 @@ vim.api.nvim_create_autocmd("BufWinEnter", {
         vim.keymap.set(
           "n",
           "<Esc>",
-          "<Nop>",
-          { buffer = args.buf, silent = true, desc = "Keep Git sidebar open" }
+          git_pane_esc,
+          { buffer = args.buf, silent = true, desc = "Leave the Git pane (press twice)" }
         )
       end
     end)
