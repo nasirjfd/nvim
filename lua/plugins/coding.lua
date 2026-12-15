@@ -114,7 +114,7 @@ return {
     lazy = false,
     config = function()
       local parsers = {
-        "bash", "c", "css", "go", "gomod", "gosum", "gowork",
+        "bash", "c", "css", "gdscript", "go", "gomod", "gosum", "gowork",
         "html", "javascript", "json", "latex", "lua", "luadoc", "luap",
         "markdown", "markdown_inline", "php", "phpdoc", "proto", "python", "query",
         "regex", "rust", "scss", "svelte", "swift", "terraform",

@@ -434,6 +434,7 @@ vim.lsp.config("*", {
 vim.lsp.enable({
   "lua_ls",
   "gopls",
+  "gdscript",
   "zls",
   "ts_ls",
   "rust_analyzer",
