@@ -141,6 +141,16 @@ done < <(jq -r 'to_entries[] | "\(.key) \(.value.commit)"' "$REPO/lazy-lock.json
 if [[ $plugin_fails == 0 ]]; then ok "every plugin at its locked commit"
 else print -r -- "      -> cd $REPO && NVIM_CONFIG_TESTS=1 nvim --headless '+Lazy! restore' +qa  (never without NVIM_CONFIG_TESTS=1: the daily sync races it)"; fi
 
+# A parser added to the list (gdscript) is installed by the first startup; until then every test
+# Neovim starts installing it and the whole suite times out at startup.
+parser_dir=${XDG_DATA_HOME:-$HOME/.local/share}/nvim/site/parser
+missing=()
+for p in $(awk '/local parsers = \{/{f=1;next} f&&/\}/{exit} f' "$REPO/lua/plugins/coding.lua" | grep -o '"[a-z_]*"' | tr -d '"'); do
+  [[ -f $parser_dir/$p.so ]] || missing+=$p
+done
+if (( ${#missing} == 0 )); then ok "every tree-sitter parser of lua/plugins/coding.lua installed"
+else fix "tree-sitter parsers missing (${missing[*]}): cd $REPO && nvim --headless -u ./init.lua '+lua vim.wait(180000, function() return #vim.api.nvim_get_runtime_file(\"parser/${missing[-1]}.so\", false) > 0 end, 500)' +qa"; fi
+
 if [[ $(uname) == Darwin ]]; then
   print "== Ghostty"
   G=/Applications/Ghostty.app/Contents/MacOS/ghostty
