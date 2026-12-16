@@ -103,7 +103,7 @@ The user's herdr (terminal workspace manager) setup is versioned in `herdr/` so 
 
 - This repo is the source of truth. On a new machine, pull and run `herdr/install.sh` (copies into `~/.config/herdr`, wires the Ghostty include, reloads herdr).
 - Whenever you change anything in `~/.config/herdr/` or `~/.config/ghostty/herdr-passthrough.conf`, copy the changed files back into `herdr/`, then commit and push to `main` in the same turn. Update `install.sh`/`README.md` if the file set changes.
-- Nvim-side pieces (`lua/core/herdr-ref.lua`, the `<D-l>` mapping in `lua/core/keymaps.lua`) live here too; `<leader>al` / `cmd+l` send `@file#Lx-y` to the herdr pane labelled `claude` via `send-ref.sh`.
+- Nvim-side pieces (`lua/core/herdr-ref.lua`, the `<D-l>` mapping in `lua/core/keymaps.lua`) live here too; `<leader>al` / `cmd+l` send `@file#Lx-y` to the herdr pane labelled `claude` via `send-ref.sh`. `M` in the Git pane sends "Fetch branch <head> from origin and merge it into the current branch <branch> (project …)" for the repository at the cursor (head = origin/HEAD, else master, else main; `herdr-ref.project_head`). Spec: `tests/specs/95_git_pane_merge_head.lua`.
 - Commit messages: one short line, never any `Co-Authored-By` or Claude attribution.
 
 ## Search inside a folder the parent repo ignores

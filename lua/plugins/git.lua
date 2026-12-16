@@ -388,6 +388,18 @@ return {
               expr = true,
               desc = "Review GitLab merge requests",
             })
+            vim.keymap.set("n", "M", function()
+              local view =
+                require("codediff.ui.lifecycle").get_panel_view(vim.api.nvim_get_current_tabpage())
+              if view and view.data.kind == "scm" then
+                return "<Cmd>lua require('core.herdr-ref').send_merge_head()<CR>"
+              end
+              return "M"
+            end, {
+              buffer = args.buf,
+              expr = true,
+              desc = "Ask the agent pane to fetch the project head and merge it into the branch",
+            })
           end
           vim.keymap.set("n", "ggm", function()
             require("core.git-merge-requests").open()

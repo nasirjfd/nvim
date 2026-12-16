@@ -131,6 +131,68 @@ function M.send_graph_review()
   M.send_text(prompt)
 end
 
+-- The repository of the Git pane row under the cursor (any row: repository, group, file).
+local function git_pane_repository()
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local tab = vim.api.nvim_get_current_tabpage()
+  local panel = lifecycle and lifecycle.get_panel_view(tab)
+  if not panel or not panel.tree or panel.bufnr ~= vim.api.nvim_get_current_buf() then
+    return nil
+  end
+  local node = panel.tree:get_node(vim.fn.line("."))
+  while node do
+    local data = node.data or {}
+    if data.type == "repository" then
+      return data
+    end
+    if data.git_root then
+      local root = data.git_root
+      return { root = root, name = vim.fn.fnamemodify(root, ":t") }
+    end
+    local parent = node:get_parent_id()
+    node = parent and panel.tree:get_node(parent)
+  end
+  local session = lifecycle.get_session(tab)
+  local root = session and session.git_root
+  return root and { root = root, name = vim.fn.fnamemodify(root, ":t") } or nil
+end
+
+--- The prompt asking the agent to fetch the project's head branch (origin/HEAD, else master,
+--- else main) and merge it into the checked-out branch of the Git pane repository at the cursor.
+function M.merge_head_prompt()
+  local repo = git_pane_repository()
+  local head = repo and M.project_head(repo.root)
+  if not head then
+    return nil
+  end
+  local result = vim
+    .system({ "git", "-C", repo.root, "rev-parse", "--abbrev-ref", "HEAD" }, { text = true })
+    :wait()
+  local current = result.code == 0 and vim.trim(result.stdout) or nil
+  if not current or current == "" or current == "HEAD" then
+    return nil
+  end
+  local branch = head:gsub("^origin/", "")
+  return ("Fetch branch %q from origin and merge it into the current branch %q (project %q, %s)."):format(
+    branch,
+    current,
+    repo.name or vim.fn.fnamemodify(repo.root, ":t"),
+    vim.fn.fnamemodify(repo.root, ":~")
+  )
+end
+
+function M.send_merge_head()
+  local prompt = M.merge_head_prompt()
+  if not prompt then
+    vim.notify(
+      "No repository at the cursor, no checked-out branch, or no origin/HEAD, master or main",
+      vim.log.levels.WARN
+    )
+    return
+  end
+  M.send_text(prompt)
+end
+
 local function git(root, args)
   local result = vim.system(vim.list_extend({ "git", "-C", root }, args), { text = true }):wait()
   return result.code == 0 and vim.trim(result.stdout) or nil
