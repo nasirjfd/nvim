@@ -13,6 +13,12 @@ local map = vim.keymap.set
 -- cmd+s -> save, staying in the current mode (insert/visual too)
 map({ "n", "i", "x" }, "<D-s>", "<cmd>write<cr>", { desc = "Save File" })
 
+-- cmd+a -> select the whole buffer (Ghostty forwards super+a as <D-a>). Insert mode needs its own
+-- mapping: through the <C-o> fallback below, <Esc> would only cancel <C-o> and type "ggVG".
+-- Single-line text inputs keep their own buffer-local <D-a>.
+map("n", "<D-a>", "ggVG", { desc = "Select All" })
+map({ "x", "i" }, "<D-a>", "<Esc>ggVG", { desc = "Select All" })
+
 -- cmd+c -> copy the selection to the system clipboard and keep it selected, like VS Code; with
 -- nothing selected it copies the current line
 map("x", "<D-c>", '"+ygv', { desc = "Copy Selection" })

@@ -72,6 +72,9 @@ keybind = super+slash=csi:47;9u
 # Cmd+C copies Ghostty's own selection when there is one (the shell, Shift+drag); otherwise the key
 # goes to the app, where Neovim gets <D-c> (copies the selection, or a file in the explorer)
 keybind = performable:super+c=copy_to_clipboard
+# cmd+a selects everything in the app (whole buffer in Neovim, the prompt in opencode),
+# not Ghostty's own select-all of the terminal screen
+keybind = super+a=csi:97;9u
 keybind = super+z=csi:122;9u
 keybind = super+shift+z=csi:122;10u
 keybind = super+alt+z=csi:122;11u
