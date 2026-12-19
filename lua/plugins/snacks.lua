@@ -146,7 +146,10 @@ vim.api.nvim_create_autocmd("VimEnter", {
     local animate_add = animate.add
     animate.add = function(from, to, cb, anim_opts)
       local id = anim_opts and anim_opts.id
-      if half_page_win and (id == "scroll_" .. half_page_win or id == "scroll_repeat_" .. half_page_win) then
+      if
+        half_page_win
+        and (id == "scroll_" .. half_page_win or id == "scroll_repeat_" .. half_page_win)
+      then
         -- VS Code-like half-page glide: fixed duration, not a few milliseconds per line.
         -- Keep repeated presses visible too, without slowing other jumps or the mouse.
         anim_opts = vim.tbl_extend("force", anim_opts, {
@@ -218,8 +221,11 @@ vim.api.nvim_create_autocmd({ "VimEnter", "DirChanged" }, {
               end, 10)
             end
             -- vim.wait processes input: a newer sidebar request during git discovery wins.
-            if not vim.api.nvim_tabpage_is_valid(tab) or vim.api.nvim_get_current_tabpage() ~= tab
-              or sidebars.generation(tab) ~= generation then
+            if
+              not vim.api.nvim_tabpage_is_valid(tab)
+              or vim.api.nvim_get_current_tabpage() ~= tab
+              or sidebars.generation(tab) ~= generation
+            then
               return
             end
             return open(opts)
@@ -281,8 +287,11 @@ vim.api.nvim_create_autocmd("VimEnter", {
             if picker then
               local opened_generation = sidebars.generation(tab)
               vim.schedule(function()
-                if not picker.closed and vim.api.nvim_get_current_tabpage() == tab
-                  and sidebars.generation(tab) == opened_generation then
+                if
+                  not picker.closed
+                  and vim.api.nvim_get_current_tabpage() == tab
+                  and sidebars.generation(tab) == opened_generation
+                then
                   picker:focus()
                 end
               end)
@@ -341,7 +350,12 @@ return {
     },
     indent = { enabled = false },
     input = { enabled = true },
-    notifier = { enabled = true, timeout = 3000, width = { min = 40, max = 0.6 }, height = { min = 1, max = 0.8 } }, -- wide and tall enough that a long message (git output, a commit message) shows whole
+    notifier = {
+      enabled = true,
+      timeout = 3000,
+      width = { min = 40, max = 0.6 },
+      height = { min = 1, max = 0.8 },
+    }, -- wide and tall enough that a long message (git output, a commit message) shows whole
     picker = {
       enabled = true,
       -- Every picker: list on top, preview below, dimmed backdrop behind the modal. Pickers that
@@ -367,16 +381,16 @@ return {
           if vim.fn.getchar(1) ~= 0 then
             local key = vim.fn.getchar(0)
             if type(key) == "string" and vim.fn.keytrans(key) == "<BS>" or key == 127 then
-              local col = vim.api.nvim_win_get_cursor(0)[2]
-              local before = vim.api.nvim_get_current_line():sub(1, col)
-              local kept = before:gsub("%s+$", ""):gsub("[%w_]+$", ""):gsub("[^%w_%s]+$", "")
-              vim.api.nvim_buf_set_text(0, 0, #kept, 0, col, {})
-              vim.api.nvim_win_set_cursor(0, { 1, #kept })
+              require("core.delete-word").delete()
               return
             end
             vim.api.nvim_feedkeys(type(key) == "number" and vim.fn.nr2char(key) or key, "t", false)
           end
           picker:close()
+        end,
+        -- Option+Backspace (Ghostty sends Ctrl+W): Snacks' own Ctrl+W deletes nothing in Neovim 0.12
+        delete_word = function()
+          require("core.delete-word").delete()
         end,
         confirm = function(picker, item, action)
           -- picked in the git pane or another codediff tab: open it in an editor tab instead of a
@@ -396,6 +410,8 @@ return {
           wo = { scrollbind = false },
           keys = {
             ["<Esc>"] = { "close_or_delete_word", mode = { "n", "i" } },
+            ["<C-w>"] = { "delete_word", mode = { "i" } },
+            ["<M-BS>"] = { "delete_word", mode = { "i" } },
             ["<C-q>"] = { "close", mode = { "n", "i" } },
           },
         },
@@ -450,7 +466,12 @@ return {
           },
           transform = function(item)
             local file = item.file
-            if type(file) ~= "string" or file == "" or file:sub(-1) == "/" or vim.fn.isdirectory(file) == 1 then
+            if
+              type(file) ~= "string"
+              or file == ""
+              or file:sub(-1) == "/"
+              or vim.fn.isdirectory(file) == 1
+            then
               return false
             end
           end,
@@ -507,10 +528,13 @@ return {
               local Tree = require("snacks.explorer.tree")
               local Actions = require("snacks.explorer.actions")
               local files = vim.tbl_filter(function(file)
-                return file ~= "" and (vim.fn.filereadable(file) == 1 or vim.fn.isdirectory(file) == 1)
+                return file ~= ""
+                  and (vim.fn.filereadable(file) == 1 or vim.fn.isdirectory(file) == 1)
               end, vim.split(vim.fn.getreg("+") or "", "\n", { plain = true }))
               if #files == 0 then
-                return Snacks.notify.warn("Nothing copied: copy a file in the explorer with Cmd+C first")
+                return Snacks.notify.warn(
+                  "Nothing copied: copy a file in the explorer with Cmd+C first"
+                )
               end
               local dir = vim.fs.normalize(picker:dir())
               local last
@@ -669,7 +693,11 @@ return {
       -- No glide while a picker is open: its preview jumps between files and lines as the selection
       -- moves (LSP references, grep...), and animating that only gets in the way.
       filter = function(buf)
-        if vim.g.snacks_scroll == false or vim.b[buf].snacks_scroll == false or vim.bo[buf].buftype == "terminal" then
+        if
+          vim.g.snacks_scroll == false
+          or vim.b[buf].snacks_scroll == false
+          or vim.bo[buf].buftype == "terminal"
+        then
           return false
         end
         local ok, pickers = pcall(function()
@@ -703,9 +731,18 @@ return {
     {
       "<leader><space>",
       function()
-        local text = table.concat(vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }), "\n")
+        local text = table.concat(
+          vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }),
+          "\n"
+        )
         vim.cmd("normal! \27")
-        Snacks.picker.files(vim.tbl_extend("force", require("core.file-cache").opts() or {}, { pattern = text:match("^[^\n]*") }))
+        Snacks.picker.files(
+          vim.tbl_extend(
+            "force",
+            require("core.file-cache").opts() or {},
+            { pattern = text:match("^[^\n]*") }
+          )
+        )
       end,
       mode = "x",
       desc = "Find Files (selection)",
@@ -721,7 +758,10 @@ return {
     {
       "<leader>/",
       function()
-        local text = table.concat(vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }), "\n")
+        local text = table.concat(
+          vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }),
+          "\n"
+        )
         vim.cmd("normal! \27")
         Snacks.picker.grep({ search = text:match("^[^\n]*"), live = true })
       end,
@@ -738,7 +778,10 @@ return {
     {
       "<D-S-f>",
       function()
-        local text = table.concat(vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }), "\n")
+        local text = table.concat(
+          vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }),
+          "\n"
+        )
         vim.cmd("normal! \27")
         Snacks.picker.grep({ search = text:match("^[^\n]*"), live = true })
       end,
@@ -748,7 +791,10 @@ return {
     {
       "<D-F>",
       function()
-        local text = table.concat(vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }), "\n")
+        local text = table.concat(
+          vim.fn.getregion(vim.fn.getpos("v"), vim.fn.getpos("."), { type = vim.fn.mode() }),
+          "\n"
+        )
         vim.cmd("normal! \27")
         Snacks.picker.grep({ search = text:match("^[^\n]*"), live = true })
       end,
@@ -1370,7 +1416,14 @@ return {
           set = function(state)
             vim.g.show_ignored = state
             local sources = Snacks.config.picker.sources
-            for _, source in ipairs({ "files", "grep", "grep_word", "grep_buffers", "explorer", "lsp_workspace_symbols" }) do
+            for _, source in ipairs({
+              "files",
+              "grep",
+              "grep_word",
+              "grep_buffers",
+              "explorer",
+              "lsp_workspace_symbols",
+            }) do
               sources[source] = sources[source] or {}
               sources[source].ignored = state
               sources[source].hidden = state

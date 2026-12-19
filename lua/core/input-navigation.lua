@@ -48,6 +48,12 @@ function M.attach(buf, cancel)
       move("<C-Left>", "b")
     elseif next_key == string.byte("f") or next_key == "f" then
       move("<C-Right>", "w")
+    elseif next_key == 127 or next_key == 8 or next_key == vim.keycode("<BS>") then
+      -- Option+Backspace split into Escape + Backspace by a terminal relay: delete a word, stay open
+      local selection = require("core.input-text-selection")
+      if not selection.erase(buf) then
+        require("core.delete-word").delete()
+      end
     else
       if cancel then
         vim.cmd.stopinsert()

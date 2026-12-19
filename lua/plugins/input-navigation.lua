@@ -21,6 +21,25 @@ return {
             expr = false,
             desc = "Confirm",
           },
+          -- Option+Backspace (Ghostty sends Ctrl+W): Snacks' own Ctrl+W returns <C-S-W>, which deletes
+          -- nothing in Neovim 0.12 (core/delete-word.lua)
+          i_ctrl_w = {
+            "<c-w>",
+            function()
+              require("core.delete-word").delete()
+            end,
+            mode = "i",
+            expr = false,
+            desc = "Delete Previous Word",
+          },
+          i_alt_bs = {
+            "<M-BS>",
+            function()
+              require("core.delete-word").delete()
+            end,
+            mode = "i",
+            desc = "Delete Previous Word",
+          },
         },
         on_win = function(win)
           -- Input windows suppress autocmds and install their own maps last.

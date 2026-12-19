@@ -25,6 +25,7 @@ local function range(buf)
 end
 
 local function erase(buf)
+  buf = buf or api.nvim_get_current_buf()
   local first, last = range(buf)
   M.clear(buf)
   if first then
@@ -42,19 +43,16 @@ local function character(text, col, direction)
   return col + #vim.fn.strcharpart(text:sub(col + 1), 0, 1)
 end
 
-local delete = {
-  [vim.keycode("<BS>")] = true,
-  [vim.keycode("<Del>")] = true,
-  [vim.keycode("<C-w>")] = true,
-  [vim.keycode("<C-u>")] = true,
-}
+-- By name: Ctrl+W comes as the byte 0x17 or as Ctrl + "W" (modifier form), depending on the terminal.
+local delete = { ["<BS>"] = true, ["<Del>"] = true, ["<C-W>"] = true, ["<C-U>"] = true }
+delete["<M-BS>"], delete["<D-BS>"] = true, true
 vim.on_key(function(key, typed)
   local buf = api.nvim_get_current_buf()
   if not range(buf) or vim.fn.mode():sub(1, 1) ~= "i" then
     return
   end
   typed = typed ~= "" and typed or key
-  if delete[typed] then
+  if delete[vim.fn.keytrans(typed)] then
     erase(buf)
     return ""
   end
@@ -175,5 +173,7 @@ function M.attach(buf)
     end, { buffer = buf, desc = key == "<D-x>" and "Cut selected text" or "Copy selected text" })
   end
 end
+
+M.erase = erase
 
 return M

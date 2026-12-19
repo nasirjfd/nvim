@@ -1,5 +1,6 @@
 -- A prompt (vim.ui.input / Snacks.input) that opens with text shows it selected, like a selected text
--- field: the first key decides. A character or a paste replaces the text, Backspace / Ctrl+W / Ctrl+U
+-- field: the first key decides. A character or a paste replaces the text, Backspace / Delete /
+-- Option+Backspace (Ctrl+W from Ghostty) / Cmd+Backspace / Ctrl+U
 -- clear it, anything else (Enter, arrows, Home/End) keeps it as text. Handled in vim.on_key, before
 -- the key runs, so keys typed faster than the screen updates (a paste and Enter at once) stay in
 -- order. Attached to every Snacks input (lua/plugins/input-navigation.lua): the commit message (the
@@ -9,7 +10,9 @@ local api = vim.api
 
 M.ns = api.nvim_create_namespace("input-default-selection")
 local key_ns = api.nvim_create_namespace("input-default-selection-key")
-local CLEAR = { [vim.keycode("<BS>")] = true, [vim.keycode("<C-w>")] = true, [vim.keycode("<C-u>")] = true }
+-- By name: Ctrl+W comes as the byte 0x17 or as Ctrl + "W" (modifier form), depending on the terminal.
+local CLEAR = { ["<BS>"] = true, ["<Del>"] = true, ["<C-W>"] = true, ["<C-U>"] = true }
+CLEAR["<M-BS>"], CLEAR["<D-BS>"] = true, true
 
 function M.attach(buf)
   if not api.nvim_buf_is_valid(buf) or vim.b[buf].input_default_selection then
@@ -47,7 +50,7 @@ function M.attach(buf)
     if vim.fn.mode() ~= "i" then
       return
     end
-    local clear = CLEAR[typed]
+    local clear = CLEAR[vim.fn.keytrans(typed)]
     local char = not clear and #typed >= 1 and typed:byte(1) >= 32 and typed:byte(1) ~= 0x80
     if
       (clear or char)

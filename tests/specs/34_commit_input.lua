@@ -127,6 +127,10 @@ for _, case in ipairs({
   { "", "<CR>", "base" },
   { "", "new message<CR>", "new message" },
   { "", "<End> fixup<CR>", "base fixup" },
+  -- Option+Backspace (Ghostty sends Ctrl+W), <M-BS> and Backspace remove all of it
+  { "", "<C-w>new message<CR>", "new message" },
+  { "", "<M-BS>new message<CR>", "new message" },
+  { "", "<BS>new message<CR>", "new message" },
 }) do
   lib.test("commit message starts with the last commit message, selected: " .. case[2], function()
     local screen = commit_prompt(case[1])
