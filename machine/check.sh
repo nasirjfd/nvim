@@ -122,6 +122,17 @@ if same "$REPO/opencode/nvim-references/tui.ts" "$nvim_refs/tui.ts" &&
 else
   fix "OpenCode Neovim file-link clicks: zsh $REPO/opencode/install-nvim.sh (then /reload)"
 fi
+claude_links_app=$HOME/Applications/NvimOpenLink.app
+claude_links_src=$(osadecompile "$claude_links_app/Contents/Resources/Scripts/main.scpt" 2>/dev/null)
+claude_links_node=$(command -v node)
+if grep -qF "claude() { \"$REPO/claude-links/claude-nvim.py\"" ~/.zshrc 2>/dev/null &&
+   [[ $claude_links_src == *"$REPO/claude-links/open-in-nvim.mjs"* && -n $claude_links_node &&
+      $claude_links_src == *"$claude_links_node"* ]] &&
+   [[ $(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("nvimopen://x")).path.js' 2>/dev/null) == "$claude_links_app" ]]; then
+  ok "Claude Code file links open in the herdr Neovim"
+else
+  fix "Claude Code file links -> Neovim: zsh $REPO/claude-links/install.sh (then a new shell; see claude-links/README.md)"
+fi
 
 print "== plugins (installed = lazy-lock.json)"
 plugin_fails=0
