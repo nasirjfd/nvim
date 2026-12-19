@@ -283,9 +283,6 @@ return {
         empty_view = "buffer",
         hide_cursor = false,
         reconcile_interval = 30000,
-        commit_input = function(root, opts, submit)
-          require("core.commit-sparkle").input(root, opts, submit)
-        end,
       },
       -- Enter opens the selected file at its first change and focuses the diff.
       explorer = { focus_on_select = true },

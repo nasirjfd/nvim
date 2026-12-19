@@ -151,6 +151,11 @@ while read -r name commit; do
 done < <(jq -r 'to_entries[] | "\(.key) \(.value.commit)"' "$REPO/lazy-lock.json")
 if [[ $plugin_fails == 0 ]]; then ok "every plugin at its locked commit"
 else print -r -- "      -> cd $REPO && NVIM_CONFIG_TESTS=1 nvim --headless '+Lazy! restore' +qa  (never without NVIM_CONFIG_TESTS=1: the daily sync races it)"; fi
+# Copilot was removed from the config: its plugins must not linger in the lazy folder.
+leftover=()
+for p in copilot.lua CopilotChat.nvim; do [[ -e $LAZY/$p ]] && leftover+=$p; done
+if (( ${#leftover} )); then fix "Copilot was removed, still installed: ${leftover[*]}: cd $REPO && NVIM_CONFIG_TESTS=1 nvim --headless '+Lazy! clean' +qa"
+else ok "Copilot plugins not installed (removed from the config)"; fi
 
 # A parser added to the list (gdscript) is installed by the first startup; until then every test
 # Neovim starts installing it and the whole suite times out at startup.
