@@ -300,11 +300,25 @@ return {
 
       local group = vim.api.nvim_create_augroup("UserCodeDiff", { clear = true })
 
-      -- The selected file in the git pane uses the file explorer's colors: its cursor line while
-      -- the pane has the cursor, the subtle editor cursor line once the cursor is elsewhere.
+      -- The selected file in the git pane uses the file explorer's colors: its blue cursor line
+      -- while the pane has the cursor, and a slightly dimmer blue once the cursor is in the diff
+      -- (the editor's CursorLine there was barely distinguishable from the background).
+      local function blend(fg, bg, alpha)
+        local function channel(shift)
+          local a, b = bit.band(bit.rshift(fg, shift), 0xff), bit.band(bit.rshift(bg, shift), 0xff)
+          return bit.lshift(math.floor(a * alpha + b * (1 - alpha) + 0.5), shift)
+        end
+        return channel(16) + channel(8) + channel(0)
+      end
       local function selection_colors()
         vim.api.nvim_set_hl(0, "CodeDiffExplorerSelected", { link = "SnacksPickerListCursorLine" })
-        vim.api.nvim_set_hl(0, "CodeDiffExplorerSelectedNC", { link = "CursorLine" })
+        local sel = vim.api.nvim_get_hl(0, { name = "SnacksPickerListCursorLine", link = false }).bg
+        local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false }).bg
+        if sel and normal then
+          vim.api.nvim_set_hl(0, "CodeDiffExplorerSelectedNC", { bg = blend(sel, normal, 0.7) })
+        else
+          vim.api.nvim_set_hl(0, "CodeDiffExplorerSelectedNC", { link = "Visual" })
+        end
         -- a deleted file: a clear red wash (the theme's deleted-line colour is grey)
         vim.api.nvim_set_hl(0, "CodeDiffFileDelete", { bg = "#3a2124" })
       end
