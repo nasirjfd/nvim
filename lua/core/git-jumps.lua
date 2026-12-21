@@ -214,36 +214,21 @@ function M.leave_for_jump()
   return err
 end
 
--- A review shows GitLab's revision, not the checked-out file. Translate an unchanged
--- line into the working buffer before asking its language server about that symbol.
-function M.definition_source(done)
-  local lifecycle = package.loaded["codediff.ui.lifecycle"]
-  local s = lifecycle and lifecycle.get_session(api.nvim_get_current_tabpage())
-  if not (s and s.panel and s.panel.data and s.panel.data.snapshot) then
-    M.leave_for_jump()
-    return done()
-  end
-  local win, buf = api.nvim_get_current_win(), api.nvim_get_current_buf()
-  if win ~= s.original_win and win ~= s.modified_win then
-    return
-  end
-  local cursor = api.nvim_win_get_cursor(win)
-  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-  local original, modified = lifecycle.get_paths(api.nvim_get_current_tabpage())
-  local path = win == s.original_win and not s.single_side and s.layout ~= "inline" and original
-    or modified
-  if not path or path.absolute == "" or vim.fn.filereadable(path.absolute) ~= 1 then
-    return vim.notify("This review file is not available in the working tree", vim.log.levels.WARN)
-  end
-  local work = vim.fn.bufadd(path.absolute)
-  vim.fn.bufload(work)
-  local working = api.nvim_buf_get_lines(work, 0, -1, false)
+-- gd in a diff pane that shows a Git revision (a commit, a branch or MR review, a codediff:// buffer).
+-- The language server knows only the files on disk, so:
+--   * when the cursor line is on disk unchanged, the server is asked there (the file opens in an editor
+--     tab first) and its answer is used when it lands on the name;
+--   * otherwise (the line, the file or the definition is not on disk, or the server lands elsewhere) the
+--     declaration is looked up in the revision itself (git grep, `M.declares`) and opened: in the file on disk when that
+--     line is there unchanged, else in the revision's version of the file (a read-only codediff:// buffer).
+
+--- Lines of `from` -> line in `to`, or nil when the line is inside a change.
+local function map_line(from, to, line)
   local function join(contents)
     return table.concat(contents, "\n") .. "\n"
   end
-  local line = cursor[1]
   local target = line
-  for _, change in ipairs(vim.diff(join(lines), join(working), { result_type = "indices" })) do
+  for _, change in ipairs(vim.diff(join(from), join(to), { result_type = "indices" })) do
     local start, count, _, replacement = unpack(change)
     if count == 0 then
       if line > start then
@@ -252,35 +237,392 @@ function M.definition_source(done)
     elseif line >= start + count then
       target = target + replacement - count
     elseif line >= start then
-      target = nil
-      break
+      return nil
     end
   end
-  if not target or lines[line] ~= working[target] then
-    return vim.notify(
-      "This review line differs from the working tree; open the MR revision to jump to its definition",
-      vim.log.levels.WARN
-    )
+  if from[line] ~= to[target] then
+    return nil
   end
-  -- CodeDiff's navigation opens the *new* path for renames; do not query that path
-  -- using coordinates derived from the old file.
-  if
-    path == original
-    and modified
-    and modified.absolute ~= ""
-    and path.absolute ~= modified.absolute
-  then
-    return vim.notify("Jump from the new side of this renamed file", vim.log.levels.WARN)
+  return target
+end
+
+local function git(root, args)
+  local result = vim.system(vim.list_extend({ "git", "-C", root }, args), { text = true }):wait()
+  return result.code == 0 and result.stdout or nil
+end
+
+local function disk_lines(file)
+  if vim.fn.filereadable(file) ~= 1 then
+    return nil
   end
-  if M.leave_for_jump() then
-    local destination = api.nvim_get_current_win()
-    vim.schedule(function()
-      if api.nvim_get_current_win() == destination and api.nvim_get_current_buf() == work then
-        api.nvim_win_set_cursor(destination, { target, cursor[2] })
-        done()
+  local buf = vim.fn.bufnr(file)
+  if buf ~= -1 and api.nvim_buf_is_loaded(buf) then
+    return api.nvim_buf_get_lines(buf, 0, -1, false)
+  end
+  return vim.fn.readfile(file)
+end
+
+--- The Git revision the current window shows, or nil (a file on disk, no Git view).
+local function revision_context()
+  local tab, win, buf =
+    api.nvim_get_current_tabpage(), api.nvim_get_current_win(), api.nvim_get_current_buf()
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local s = lifecycle and lifecycle.get_session(tab)
+  local ctx
+  if s and (win == s.original_win or win == s.modified_win) then
+    local original_side = buf == s.original_bufnr and buf ~= s.modified_bufnr
+    local rev = original_side and s.original_revision or s.modified_revision
+    if not rev or rev == "WORKING" or not s.git_root then
+      return nil
+    end
+    local original, modified = lifecycle.get_paths(tab)
+    local p = original_side and original or modified
+    if not p or p.absolute == "" then
+      return nil
+    end
+    local rel = p.relative ~= "" and p.relative or p.absolute:sub(#s.git_root + 2)
+    ctx = { root = s.git_root, rev = rev, rel = rel, diff = true }
+    -- the old side of a renamed file has no file of its own on disk
+    local renamed = original_side
+      and modified
+      and modified.absolute ~= ""
+      and modified.absolute ~= p.absolute
+    ctx.work = not renamed and p.absolute or nil
+  else
+    local vf = package.loaded["codediff.core.virtual_file"]
+    local root, rev, rel
+    if vf then
+      root, rev, rel = vf.parse_url(api.nvim_buf_get_name(buf))
+    end
+    if not root then
+      return nil
+    end
+    ctx =
+      { root = root, rev = rev == ":0" and "STAGED" or rev, rel = rel, work = root .. "/" .. rel }
+  end
+  ctx.win, ctx.buf, ctx.tab = win, buf, tab
+  ctx.cursor = api.nvim_win_get_cursor(win)
+  -- the name under the cursor (`$name` too) and what qualifies it (`Class::name`)
+  local text = api.nvim_get_current_line()
+  local col = ctx.cursor[2] + 1
+  if text:sub(col, col) == "$" then
+    col = col + 1
+  end
+  local from, to = col, col
+  while from > 1 and text:sub(from - 1, from - 1):match("[%w_]") do
+    from = from - 1
+  end
+  while to <= #text and text:sub(to, to):match("[%w_]") do
+    to = to + 1
+  end
+  ctx.name = text:sub(from, to - 1)
+  ctx.qualifier = text:sub(1, from - 1):match("([%w_]+)::%$?$")
+  return ctx
+end
+
+local function blob(ctx, rel)
+  return (ctx.rev == "STAGED" and ":0:" or ctx.rev .. ":") .. rel
+end
+
+local function revision_lines(ctx, rel)
+  if rel == ctx.rel and api.nvim_buf_is_valid(ctx.buf) then
+    return api.nvim_buf_get_lines(ctx.buf, 0, -1, false)
+  end
+  local out = git(ctx.root, { "show", blob(ctx, rel) })
+  return out and vim.split(out:gsub("\n$", ""), "\n", { plain = true }) or nil
+end
+
+-- The window a file opens in from a diff: the previous tab's editor window, else a new first tab
+-- (like CodeDiff's "open in previous tab").
+local function editor_window()
+  local lifecycle = package.loaded["codediff.ui.lifecycle"]
+  local current = api.nvim_get_current_tabpage()
+  if not (lifecycle and lifecycle.get_session(current)) then
+    return api.nvim_get_current_win(), nil
+  end
+  local origin = api.nvim_get_current_win()
+  local tabs = api.nvim_list_tabpages()
+  for index, tab in ipairs(tabs) do
+    if tab == current and index > 1 and not lifecycle.get_session(tabs[index - 1]) then
+      for _, win in ipairs(api.nvim_tabpage_list_wins(tabs[index - 1])) do
+        local b = api.nvim_win_get_buf(win)
+        if
+          api.nvim_win_get_config(win).relative == ""
+          and vim.bo[b].buftype == ""
+          and not vim.wo[win].winfixbuf
+        then
+          focus(win)
+          return win, origin
+        end
       end
-    end)
+    end
   end
+  vim.cmd("tabnew")
+  vim.cmd("tabmove 0")
+  return api.nvim_get_current_win(), origin
+end
+
+local function place(win, line, col)
+  if not api.nvim_win_is_valid(win) then
+    return
+  end
+  local buf = api.nvim_win_get_buf(win)
+  pcall(api.nvim_win_set_cursor, win, { math.min(line, api.nvim_buf_line_count(buf)), col })
+  api.nvim_win_call(win, function()
+    pcall(vim.cmd, "normal! zvzz")
+  end)
+end
+
+--- Open a declaration found in the revision: on disk when that line is there unchanged, else in the
+--- revision's version of the file.
+local function open_declaration(ctx, match)
+  local lines = revision_lines(ctx, match.path)
+  local abs = ctx.root .. "/" .. match.path
+  local on_disk = disk_lines(abs)
+  local line = lines and on_disk and map_line(lines, on_disk, match.lnum)
+  -- in the pane's own file, not on disk: move in the pane itself
+  if
+    not line
+    and match.path == ctx.rel
+    and api.nvim_win_is_valid(ctx.win)
+    and api.nvim_win_get_buf(ctx.win) == ctx.buf
+  then
+    if api.nvim_get_current_win() ~= ctx.win then
+      focus(ctx.win)
+    end
+    vim.cmd("normal! m'")
+    return place(ctx.win, match.lnum, match.col)
+  end
+  local file = line and abs
+    or require("codediff.core.virtual_file").create_url(
+      ctx.root,
+      ctx.rev == "STAGED" and ":0" or ctx.rev,
+      match.path
+    )
+  line = line or match.lnum
+  local win, origin = editor_window()
+  vim.cmd("normal! m'")
+  local existing = vim.fn.bufnr(file)
+  if existing == -1 or api.nvim_win_get_buf(win) ~= existing then
+    local ok, err = pcall(vim.cmd, "hide edit " .. vim.fn.fnameescape(file))
+    if not ok then
+      return vim.notify(tostring(err), vim.log.levels.ERROR)
+    end
+  end
+  local buf = api.nvim_win_get_buf(win)
+  if line > api.nvim_buf_line_count(buf) then
+    -- a revision buffer fills in asynchronously
+    api.nvim_create_autocmd("User", {
+      pattern = "CodeDiffVirtualFileLoaded",
+      callback = function(ev)
+        if ev.data and ev.data.buf ~= buf then
+          return
+        end
+        if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == buf then
+          place(win, line, match.col)
+        end
+        return true
+      end,
+    })
+  else
+    place(win, line, match.col)
+  end
+  if origin and api.nvim_win_is_valid(origin) then
+    returns[win] = { origin = origin, buf = buf, index = vim.fn.getjumplist()[2] }
+    forward = {}
+  end
+end
+
+local KEYWORDS =
+  { "class", "interface", "trait", "enum", "struct", "type", "def", "fn", "func", "module" }
+local MODIFIERS = { "public", "protected", "private", "var", "static", "readonly" }
+
+--- Whether `text` declares `name` (an identifier), in the usual languages.
+function M.declares(text, name)
+  local n = "%f[%w_]" .. name .. "%f[^%w_]"
+  local fn = "%f[%w_]function%s+"
+  if
+    text:find(fn .. "&?" .. n .. "%s*%(")
+    or text:find(fn .. "[%w_.:]*[.:]" .. n .. "%s*%(")
+    or text:find("%f[%w_]func%s*%b()%s*" .. n .. "%s*[%[(]")
+    or text:find("%f[%w_]const%s+" .. n .. "%s*=")
+    or text:find("%f[%w_]const%s+[%w_?\\]+%s+" .. n .. "%s*=")
+    or text:find("%f[%w_]case%s+" .. n .. "%s*[=;]")
+  then
+    return true
+  end
+  for _, keyword in ipairs(KEYWORDS) do
+    if text:find("%f[%w_]" .. keyword .. "%s+" .. n) then
+      return true
+    end
+  end
+  for _, modifier in ipairs(MODIFIERS) do
+    if text:find("%f[%w_]" .. modifier .. "%f[^%w_][^=;(]*%$" .. n) then
+      return true
+    end
+  end
+  return false
+end
+
+--- Find where `ctx.name` is declared in the revision and open it (a list when there are several).
+local function revision_declaration(ctx)
+  local name = ctx.name
+  if not name or not name:match("^[%a_][%w_]*$") then
+    return vim.notify("No name under the cursor", vim.log.levels.WARN)
+  end
+  -- the name as a fixed word (a regular expression of every declaration form is 25x slower)
+  local args = { "grep", "-n", "-I", "-F", "-w", "-e", name }
+  if ctx.rev == "STAGED" then
+    args[#args + 1] = "--cached"
+  else
+    args[#args + 1] = ctx.rev
+  end
+  args[#args + 1] = "--"
+  local short = ctx.rev == "STAGED" and "the index" or ctx.rev:sub(1, 8)
+  vim.system(vim.list_extend({ "git", "-C", ctx.root }, args), { text = true }, function(result)
+    vim.schedule(function()
+      local matches, here, qualified = {}, {}, {}
+      local prefix = ctx.rev == "STAGED" and "" or ctx.rev .. ":"
+      for _, row in ipairs(vim.split(result.stdout or "", "\n", { trimempty = true })) do
+        if prefix == "" or vim.startswith(row, prefix) then
+          local path, lnum, text = row:sub(#prefix + 1):match("^(.-):(%d+):(.*)$")
+          if path and M.declares(text, name) then
+            local col = text:find("%f[%w_]" .. name .. "%f[^%w_]") or 1
+            local match = { path = path, lnum = tonumber(lnum), col = col - 1, text = text }
+            matches[#matches + 1] = match
+            if path == ctx.rel then
+              here[#here + 1] = match
+            end
+            if ctx.qualifier and vim.fn.fnamemodify(path, ":t:r") == ctx.qualifier then
+              qualified[#qualified + 1] = match
+            end
+          end
+        end
+      end
+      local pick = #here > 0 and here or #qualified > 0 and qualified or matches
+      if #pick == 0 then
+        return vim.notify(
+          "No declaration of " .. name .. " in " .. short,
+          vim.log.levels.WARN,
+          { title = "Go to definition" }
+        )
+      end
+      if #pick == 1 or pick == here then
+        return open_declaration(ctx, pick[1])
+      end
+      vim.ui.select(pick, {
+        prompt = name .. " (" .. short .. ")",
+        format_item = function(match)
+          return match.path .. ":" .. match.lnum .. "  " .. vim.trim(match.text)
+        end,
+      }, function(match)
+        if match then
+          open_declaration(ctx, match)
+        end
+      end)
+    end)
+  end)
+end
+
+--- The definitions the language servers of `buf` give for the cursor (quickfix items), `done(items)`.
+--- Separate so tests can stand in for a server.
+function M.lsp_definitions(buf, done)
+  local method = "textDocument/definition"
+  if #vim.lsp.get_clients({ bufnr = buf, method = method }) == 0 then
+    return done({})
+  end
+  local win = api.nvim_get_current_win()
+  vim.lsp.buf_request_all(buf, method, function(client)
+    return vim.lsp.util.make_position_params(win, client.offset_encoding)
+  end, function(results)
+    local items, seen = {}, {}
+    for id, response in pairs(results) do
+      local client = vim.lsp.get_client_by_id(id)
+      local result = response.result
+      if client and not response.err and result then
+        result = vim.islist(result) and result or { result }
+        for _, item in ipairs(vim.lsp.util.locations_to_items(result, client.offset_encoding)) do
+          local key = item.filename .. ":" .. item.lnum
+          if not seen[key] then
+            seen[key], items[#items + 1] = true, item
+          end
+        end
+      end
+    end
+    done(items)
+  end)
+end
+
+local function line_of(item)
+  if item.text then
+    return item.text
+  end
+  local buf = vim.fn.bufnr(item.filename)
+  if buf ~= -1 and api.nvim_buf_is_loaded(buf) then
+    return api.nvim_buf_get_lines(buf, item.lnum - 1, item.lnum, false)[1] or ""
+  end
+  return vim.fn.readfile(item.filename, "", item.lnum)[item.lnum] or ""
+end
+
+--- gd. `done` is the ordinary definition jump, for a file on disk.
+function M.definition_source(done)
+  local ctx = revision_context()
+  if not ctx then
+    M.leave_for_jump()
+    return done()
+  end
+  local lines = api.nvim_buf_get_lines(ctx.buf, 0, -1, false)
+  local working = ctx.work and disk_lines(ctx.work)
+  local target = working and map_line(lines, working, ctx.cursor[1])
+  if not target then
+    return revision_declaration(ctx)
+  end
+  -- the line is on disk: the language server knows it there
+  local work = vim.fn.bufadd(ctx.work)
+  if ctx.diff then
+    if not M.leave_for_jump() then
+      return
+    end
+  else
+    vim.cmd("normal! m'")
+    vim.cmd.edit(vim.fn.fnameescape(ctx.work))
+  end
+  local destination = api.nvim_get_current_win()
+  local function still_there()
+    return api.nvim_get_current_win() == destination and api.nvim_get_current_buf() == work
+  end
+  vim.schedule(function()
+    if not still_there() then
+      return
+    end
+    api.nvim_win_set_cursor(destination, { target, ctx.cursor[2] })
+    M.lsp_definitions(work, function(items)
+      if not still_there() then
+        return
+      end
+      local item
+      for _, candidate in ipairs(items) do
+        if line_of(candidate):find(ctx.name, 1, true) then
+          item = candidate
+          break
+        end
+      end
+      if not item then
+        return revision_declaration(ctx)
+      end
+      local name = vim.fs.normalize(api.nvim_buf_get_name(0))
+      if vim.fs.normalize(item.filename) == name and item.lnum == target then
+        -- on the declaration itself: its usages
+        return require("core.usages").show()
+      end
+      vim.cmd("normal! m'")
+      if vim.fs.normalize(item.filename) ~= name then
+        vim.cmd.edit(vim.fn.fnameescape(item.filename))
+      end
+      pcall(api.nvim_win_set_cursor, 0, { item.lnum, item.col - 1 })
+      vim.cmd("normal! zz")
+    end)
+  end)
 end
 
 function M.attach()

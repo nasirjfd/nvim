@@ -119,8 +119,9 @@ for _, page in ipairs({ "graph", "scm" }) do
 end
 
 lib.test("Ctrl+O after gd in a Git diff goes straight back to the diff", function()
-  local lines = { "one", "two", "three", "four", "five", "six", "seven", "eight" }
-  local dir = h.repo({ ["a.txt"] = lines, ["b.txt"] = { "target" } })
+  -- the definitions hold the name under the cursor ("changed"), like a real declaration
+  local lines = { "one", "changed two", "three", "four", "five", "six", "seven", "eight" }
+  local dir = h.repo({ ["a.txt"] = lines, ["b.txt"] = { "changed target" } })
   lines[7] = "changed"
   h.write(dir .. "/a.txt", lines)
   h.git(dir, "commit", "-qam", "change")
@@ -210,7 +211,7 @@ end)
 lib.test(
   "gd from an inline branch review does not carry the blue Git cursorline into the editor",
   function()
-    local dir = h.repo({ ["a.txt"] = { "one", "two" }, ["b.txt"] = { "target" } })
+    local dir = h.repo({ ["a.txt"] = { "one", "two" }, ["b.txt"] = { "changed target" } })
     h.git(dir, "checkout", "-qb", "feature")
     h.write(dir .. "/a.txt", { "changed", "two" })
     h.git(dir, "commit", "-qam", "review this change")

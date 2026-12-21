@@ -1210,9 +1210,9 @@ lib.test("GitLab MR review uses the server file list and rejects a stale approva
     local s = require('codediff.ui.lifecycle').get_session(vim.api.nvim_get_current_tabpage())
     vim.api.nvim_set_current_win(s.modified_win)
     vim.api.nvim_win_set_cursor(s.modified_win, { 3, 2 })
-    vim.lsp.buf.definition = function(opts)
+    require('core.git-jumps').lsp_definitions = function(buf, done)
       _G.definition_source = { cursor = vim.api.nvim_win_get_cursor(0), line = vim.api.nvim_get_current_line() }
-      opts.on_list({ items = {{ filename = vim.api.nvim_buf_get_name(0), lnum = 3, col = 1 }} })
+      done({{ filename = vim.api.nvim_buf_get_name(buf), lnum = 3, col = 1 }})
     end
   ]])
   screen:input("gd")
