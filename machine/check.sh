@@ -128,7 +128,9 @@ claude_links_node=$(command -v node)
 if grep -qF "claude() { \"$REPO/claude-links/claude-nvim.py\"" ~/.zshrc 2>/dev/null &&
    [[ $claude_links_src == *"$REPO/claude-links/open-in-nvim.mjs"* && -n $claude_links_node &&
       $claude_links_src == *"$claude_links_node"* ]] &&
-   [[ $(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("nvimopen://x")).path.js' 2>/dev/null) == "$claude_links_app" ]]; then
+   [[ $(osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("nvimopen://x")).path.js' 2>/dev/null) == "$claude_links_app" ]] &&
+   herdr plugin list 2>/dev/null | grep -qF "local.nvim-links (Neovim file links) enabled [local:$REPO/claude-links/herdr-plugin]" &&
+   [[ $(cat "$(herdr plugin config-dir local.nvim-links 2>/dev/null)/node" 2>/dev/null) == "$claude_links_node" ]]; then
   ok "Claude Code file links open in the herdr Neovim"
 else
   fix "Claude Code file links -> Neovim: zsh $REPO/claude-links/install.sh (then a new shell; see claude-links/README.md)"

@@ -29,7 +29,7 @@ The user works on this config from more than one machine; every machine must end
 
 ## Claude Code file links
 
-Cmd+click on a file path in Claude Code opens it in the herdr Neovim of that project (`claude-links/`, see its README). Install or update with `zsh claude-links/install.sh`: a `claude()` function in `~/.zshrc` and `~/Applications/NvimOpenLink.app` (only the `nvimopen://` scheme; no default apps change). Re-run it after switching Node versions; `machine/check.sh` reports when it is missing or stale.
+Ctrl+click on a file path in Claude Code (inside herdr) opens it in the Neovim pane of the same herdr tab, like the OpenCode plugin (`claude-links/`, see its README); relative paths are found under Claude's directory. Install or update with `zsh claude-links/install.sh`: a `claude()` function in `~/.zshrc`, the herdr plugin `local.nvim-links` (`claude-links/herdr-plugin`, the Ctrl+click link handler) and `~/Applications/NvimOpenLink.app` (only the `nvimopen://` scheme; no default apps change). Re-run it after switching Node versions; `machine/check.sh` reports when it is missing or stale. Shells started before the function existed need `exec zsh`.
 
 ## OpenCode agents
 

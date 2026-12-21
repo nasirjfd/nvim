@@ -1,9 +1,10 @@
 #!/usr/bin/python3 -I
-"""Runs Claude Code and turns file paths it prints into nvimopen:// links (Cmd+click in Ghostty).
+"""Runs Claude Code and turns file paths it prints into nvimopen:// links (Ctrl+click in herdr).
 
-Only paths of files that exist are linked; Claude's own links (https) and everything else pass through
-byte for byte. The links are handled by NvimOpenLink.app (open-in-nvim.mjs), which opens the file in the
-herdr Neovim pane of the matching project. Outside herdr, or without a terminal, this just runs claude.
+Paths are linked when the file exists under the cwd or the path is relative (found under the cwd on
+click); everything else passes through byte for byte. The herdr plugin in herdr-plugin/ (Ctrl+click) or
+NvimOpenLink.app (Cmd+click) runs open-in-nvim.mjs, which opens the file in the Neovim pane of the same
+herdr tab. Outside herdr, or without a terminal, this just runs claude.
 """
 import errno, fcntl, os, pty, re, select, signal, struct, sys, termios, tty
 from urllib.parse import quote
@@ -22,13 +23,19 @@ pane = os.environ["HERDR_PANE_ID"]
 seen = {}
 
 def target(raw, has_line):
+    """The file a path names: absolute when it exists under the cwd, else project-relative (looked up under
+    the cwd on click, like OpenCode does), None when it cannot be a file."""
     text = raw.decode("utf-8", "surrogateescape")
     if "/" not in text and not has_line:
         return None
     path = os.path.normpath(os.path.join(cwd, os.path.expanduser(text)))
     if path not in seen:
         seen[path] = os.path.isfile(path)
-    return path if seen[path] else None
+    if seen[path]:
+        return path
+    if text.startswith(("/", "~")) or ".." in text.split("/"):
+        return None
+    return text[2:] if text.startswith("./") else text
 
 def link_text(segment):
     def repl(m):
@@ -37,6 +44,8 @@ def link_text(segment):
             return m.group(0)
         url = "nvimopen://open?path=%s&line=%s&col=%s&pane=%s" % (
             quote(path, safe="/"), int(m.group(2) or 1), int(m.group(3) or 1), quote(pane, safe=""))
+        if not path.startswith("/"):
+            url += "&root=" + quote(cwd, safe="/")
         return b"\x1b]8;;" + url.encode() + b"\x1b\\" + m.group(0) + b"\x1b]8;;\x1b\\"
     return PATH.sub(repl, segment)
 

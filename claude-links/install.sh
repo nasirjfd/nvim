@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Claude Code file links -> Neovim in herdr. Builds ~/Applications/NvimOpenLink.app, which handles only the
+# Claude Code file links -> Neovim in herdr. Links the herdr plugin in herdr-plugin/ (Ctrl+click), builds ~/Applications/NvimOpenLink.app, which handles only the
 # private nvimopen:// scheme (no file type or browser defaults change), and adds a `claude` function to
 # ~/.zshrc that runs claude through claude-nvim.py. Re-run after pulling changes or switching Node versions.
 set -e
@@ -20,6 +20,13 @@ plutil -remove CFBundleDocumentTypes "$P" 2>/dev/null || true
 plutil -replace CFBundleURLTypes -json '[{"CFBundleURLName":"Neovim file link","CFBundleURLSchemes":["nvimopen"]}]' "$P"
 codesign --force --sign - "$APP" 2>/dev/null
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
+
+# herdr: Ctrl+click on an nvimopen:// link runs herdr-plugin/open.sh (herdr's server has no nvm PATH).
+herdr plugin unlink local.nvim-links >/dev/null 2>&1 || true
+herdr plugin link "$D/herdr-plugin" >/dev/null
+CONF=$(herdr plugin config-dir local.nvim-links)
+mkdir -p "$CONF"
+print -r -- "$NODE" > "$CONF/node"
 
 RC=~/.zshrc
 if ! grep -q 'claude-links/claude-nvim.py' "$RC"; then
