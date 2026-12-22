@@ -1037,7 +1037,12 @@ return {
     {
       "<leader>gc",
       function()
-        Snacks.picker.git_branches()
+        -- latest commit first, and a search keeps that order (the newest match on top, not the
+        -- best-scored one), like the Git pane's branch list
+        Snacks.picker.git_branches({
+          cmd_args = { "--sort=-committerdate" },
+          sort = { fields = { "idx" } },
+        })
       end,
       desc = "Checkout Branch",
     },
