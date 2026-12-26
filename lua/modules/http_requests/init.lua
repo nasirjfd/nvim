@@ -1148,6 +1148,30 @@ function M.toggle()
   require("core.sidebars").switch(focus_pane)
 end
 
+--- Esc in an .http / .rest file: back to the tab's open HTTP pane, on the request at the cursor (like
+--- Esc in a Git diff goes back to the Git pane). Returns false when the tab has no HTTP pane.
+function M.back_to_pane()
+  local panes = M.panes()
+  if #panes == 0 then
+    return false
+  end
+  local buf = api.nvim_get_current_buf()
+  panes[1]:focus("list")
+  buffer_request[buf] = nil
+  local win = api.nvim_get_current_win()
+  -- follow_editor_cursor reads the file's cursor: run it from the file's window, keep the pane focused
+  for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if api.nvim_win_get_buf(w) == buf then
+      api.nvim_win_call(w, follow_editor_cursor)
+      break
+    end
+  end
+  if api.nvim_win_is_valid(win) then
+    api.nvim_set_current_win(win)
+  end
+  return true
+end
+
 --- Cmd+B: show the pane, or hide it whatever has the focus.
 function M.show_hide()
   local panes = M.panes()

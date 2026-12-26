@@ -80,7 +80,8 @@ vim.keymap.set("n", "<D-S-b>", function()
 end, { buffer = true, silent = true, desc = "Kulala: show / hide the response" })
 
 -- Esc in the request file closes the gh popup first, then hides the response window when one is
--- shown (Cmd+Shift+B brings it back); otherwise it does what Esc does everywhere else (clear cursors, the search highlight).
+-- shown (Cmd+Shift+B brings it back); otherwise it does what Esc does everywhere else (clear cursors, the search highlight)
+-- and goes back to the tab's HTTP pane when it is open, on the request at the cursor (like Esc in a Git diff).
 vim.keymap.set("n", "<Esc>", function()
   local popup = vim.b.lsp_floating_preview
   if popup and vim.api.nvim_win_is_valid(popup) then
@@ -90,6 +91,7 @@ vim.keymap.set("n", "<Esc>", function()
   if require("core.kulala-ui").hide_response() then
     return
   end
+  local global = false
   for _, map in ipairs(vim.api.nvim_get_keymap("n")) do
     if map.lhs == "<Esc>" then
       if map.callback then
@@ -97,11 +99,15 @@ vim.keymap.set("n", "<Esc>", function()
       elseif map.rhs then
         vim.api.nvim_feedkeys(vim.keycode(map.rhs), "n", false)
       end
-      return
+      global = true
+      break
     end
   end
-  vim.cmd("nohlsearch")
-end, { buffer = true, silent = true, desc = "Kulala: hide the response" })
+  if not global then
+    vim.cmd("nohlsearch")
+  end
+  require("modules.http_requests").back_to_pane()
+end, { buffer = true, silent = true, desc = "Kulala: hide the response, back to the HTTP pane" })
 
 -- gd on a {{variable}} goes to where it is defined. Kulala's built-in language server has no
 -- "definition" handler, so gd did nothing here. A variable is defined by `@name = value` in the file,

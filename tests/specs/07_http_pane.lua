@@ -1548,3 +1548,30 @@ lib.test("http pane: x on a hidden file again unhides all its hidden requests", 
   lib.eq({}, hidden_state(screen).requests)
   screen:close()
 end)
+
+lib.test("http pane: Esc in an .http file goes back to the pane, on the request at the cursor", function()
+  local screen = open_pane(project())
+  click_request(screen, "List users", "users.http")
+  screen:exec("vim.api.nvim_set_current_win(vim.fn.bufwinid(vim.fn.bufnr('users.http')))")
+  h.wait(screen, function()
+    return screen:exec("return vim.bo.filetype") == "http"
+  end, "the file did not get the focus")
+  screen:exec("vim.api.nvim_win_set_cursor(0, { 12, 0 })") -- the DELETE request
+  vim.wait(200) -- the pane follows the cursor on CursorMoved
+  screen:input("<Esc>")
+  h.wait(screen, function()
+    return screen:exec("return vim.bo.filetype") == "snacks_picker_list"
+      and current_row(screen):find("^request:DELETE") ~= nil
+  end, "Esc did not go back to the pane on the request at the cursor")
+  screen:close()
+end)
+
+lib.test("http pane: Esc in an .http file without the pane stays in the file", function()
+  local dir = project()
+  local screen = h.nvim(dir)
+  screen:exec("vim.cmd.edit(...)", { dir .. "/api/health.http" })
+  screen:input("<Esc>")
+  vim.wait(200) -- nothing else happens
+  lib.eq("http", screen:exec("return vim.bo.filetype"))
+  screen:close()
+end)
