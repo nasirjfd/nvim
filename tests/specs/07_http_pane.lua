@@ -1563,6 +1563,12 @@ lib.test("http pane: Esc in an .http file goes back to the pane, on the request 
     return screen:exec("return vim.bo.filetype") == "snacks_picker_list"
       and current_row(screen):find("^request:DELETE") ~= nil
   end, "Esc did not go back to the pane on the request at the cursor")
+  h.wait(screen, function()
+    return screen:exec([[
+      local w = require('modules.http_requests').panes()[1].list.win.win
+      return vim.wo[w].winhighlight:find('CursorLine:SnacksPickerListCursorLine', 1, true) ~= nil
+    ]])
+  end, "the selected request is not highlighted as focused (blue)")
   screen:close()
 end)
 

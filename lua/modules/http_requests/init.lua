@@ -1155,20 +1155,13 @@ function M.back_to_pane()
   if #panes == 0 then
     return false
   end
-  local buf = api.nvim_get_current_buf()
+  -- Select the request from the file (follow_editor_cursor reads its cursor), then focus the pane: the
+  -- list's selection colour is chosen when it moves, a move made from another window drew it unfocused
+  -- (gray, not blue) until the next j / k.
+  buffer_request[api.nvim_get_current_buf()] = nil
+  follow_editor_cursor()
   panes[1]:focus("list")
-  buffer_request[buf] = nil
-  local win = api.nvim_get_current_win()
-  -- follow_editor_cursor reads the file's cursor: run it from the file's window, keep the pane focused
-  for _, w in ipairs(api.nvim_tabpage_list_wins(0)) do
-    if api.nvim_win_get_buf(w) == buf then
-      api.nvim_win_call(w, follow_editor_cursor)
-      break
-    end
-  end
-  if api.nvim_win_is_valid(win) then
-    api.nvim_set_current_win(win)
-  end
+  panes[1].list:update_cursorline()
   return true
 end
 
